@@ -143,6 +143,53 @@ TEST_CASE("A note file keeps one note per key and start, and no note runs into t
     CHECK(grid.tracks.front().notes.front().lengthTicks == 120);
 }
 
+TEST_CASE("A note's pitch bends go with it into the file, and end with it", "[notes][bends]")
+{
+    // At 120 BPM (no beats) a quarter note is 0.5 s, 480 ticks.
+    PitchedNote slide{1.0, 1.5, 64, 0.8f, {{1.0, 0.0f}, {1.125, 0.5f}, {1.25, 1.0f}, {1.375, 1.0f}, {1.49, 1.0f}}};
+    PitchedNote plain{2.0, 2.5, 60, 0.8f, {}};
+    MidiSong song = composeNoteMidi({slide, plain}, BeatTrack{}, 0, 53, "Lead Vocals");
+    const MidiTrackData& part = song.tracks.front();
+    CHECK(part.bendRangeSemitones == kNoteBendRange);
+    // A repeated value is left out (no bend at the start: it is 0 already);
+    // back to none where the note ends.
+    REQUIRE(part.bends.size() == 3);
+    CHECK(part.bends[0].tick == 1080);
+    CHECK(part.bends[0].value == 2048); // half a semitone of 2
+    CHECK(part.bends[1].tick == 1200);
+    CHECK(part.bends[1].value == 4096);
+    CHECK(part.bends[2].tick == 1440);
+    CHECK(part.bends[2].value == 0);
+
+    // Quantised, the bends move with the note's start and stay inside it.
+    slide.start = 1.03;
+    for (PitchBendPoint& p : slide.bends)
+        p.seconds += 0.03;
+    song = composeNoteMidi({slide}, BeatTrack{}, 16, 53, "Lead Vocals");
+    const MidiTrackData& moved = song.tracks.front();
+    REQUIRE(moved.bends.size() == 3);
+    CHECK(moved.bends[0].tick == 1080);
+    CHECK(moved.bends[1].tick == 1200);
+    CHECK(moved.bends.back().value == 0);
+    CHECK(moved.bends.back().tick == moved.notes.front().tick + moved.notes.front().lengthTicks);
+
+    // Without bends, nothing about them is written.
+    song = composeNoteMidi({plain}, BeatTrack{}, 0, 53, "Lead Vocals");
+    CHECK(song.tracks.front().bends.empty());
+    CHECK(song.tracks.front().bendRangeSemitones == 0);
+
+    // Which tracks get bends.
+    CHECK(pitchBendsFor("Lead Vocals"));
+    CHECK(pitchBendsFor("Lead Electric Guitar"));
+    CHECK(pitchBendsFor("Synth"));
+    CHECK(pitchBendsFor("Strings"));
+    CHECK_FALSE(pitchBendsFor("Bass"));
+    CHECK_FALSE(pitchBendsFor("Synth Bass"));
+    CHECK_FALSE(pitchBendsFor("Electric Piano"));
+    CHECK_FALSE(pitchBendsFor("Keyboard"));
+    CHECK_FALSE(pitchBendsFor("Organ"));
+}
+
 TEST_CASE("The song's beats come from its drum track, not a MIDI track made from it", "[notes]")
 {
     ProjectModel model = makeEmptyProject("song");

@@ -104,6 +104,42 @@ TEST_CASE("A track's instrument is written as a program change before its notes"
     CHECK(program < note);
 }
 
+TEST_CASE("Pitch bends are written with their range, before a note at the same time", "[midi][midifile]")
+{
+    MidiSong song;
+    MidiTrackData part{"Voice", 1, {{480, 480, 64, 100}, {960, 480, 66, 100}}, 53};
+    part.bends = {{480, 2048}, {720, -8192}, {960, 0}, {1200, 8191}};
+    part.bendRangeSemitones = 2;
+    song.tracks.push_back(part);
+    const auto parsed = parseMidiFile(encodeMidiFile(song));
+    REQUIRE(parsed.ok());
+    std::vector<MidiEvent> bends, controllers;
+    for (const MidiEvent& e : parsed->events) {
+        if ((e.status & 0xF0) == 0xE0)
+            bends.push_back(e);
+        if ((e.status & 0xF0) == 0xB0)
+            controllers.push_back(e);
+    }
+    REQUIRE(bends.size() == 4);
+    const auto value = [](const MidiEvent& e) { return (e.data1 | (e.data2 << 7)) - 8192; };
+    CHECK(bends[0].status == 0xE1);
+    CHECK(value(bends[0]) == 2048);
+    CHECK(value(bends[1]) == -8192);
+    CHECK(value(bends[2]) == 0);
+    CHECK(value(bends[3]) == 8191);
+    CHECK(bends[0].seconds == 0.5); // tick 480 at 120 BPM
+    // The range: registered parameter 0 set to 2 semitones, then closed.
+    REQUIRE(controllers.size() == 6);
+    CHECK((controllers[0].data1 == 101 && controllers[0].data2 == 0));
+    CHECK((controllers[1].data1 == 100 && controllers[1].data2 == 0));
+    CHECK((controllers[2].data1 == 6 && controllers[2].data2 == 2));
+    CHECK((controllers[4].data1 == 101 && controllers[4].data2 == 127));
+    // A bend at a note's tick comes before the note starts.
+    const auto bend = std::find_if(parsed->events.begin(), parsed->events.end(), [](const MidiEvent& e) { return e.status == 0xE1; });
+    const auto note = std::find_if(parsed->events.begin(), parsed->events.end(), [](const MidiEvent& e) { return e.status == 0x91; });
+    CHECK(bend < note);
+}
+
 TEST_CASE("MIDI times stay exact through a tempo change on every beat", "[midi][midifile]")
 {
     constexpr int kBeats = 1000;

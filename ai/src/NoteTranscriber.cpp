@@ -4,6 +4,7 @@
 #include <daw/ai/NoteTranscriber.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <queue>
@@ -27,6 +28,12 @@ constexpr int kEnergyTolerance = 11; // frames below the threshold that end a no
 // piano) or up to 20 ms late (slow synth attacks), so no offset is added.
 constexpr double kAlignmentSeconds = 0.0;
 
+// Pitch bends, as Basic Pitch's get_pitch_bends.
+constexpr int kBendReachBins = 25;          // how far from the note's key a bend may go
+constexpr double kBendGaussianBins = 5.0;   // the weighting around the key
+constexpr float kMinBendSemitones = 0.15f;  // a note that never strays further keeps no bends
+constexpr float kBendRivalShare = 0.5f;     // an overlapping note at least this strong stops a note's bends
+
 } // namespace
 
 Result<std::shared_ptr<NoteTranscriber>> NoteTranscriber::load(std::shared_ptr<InferenceBackend> backend)
@@ -49,12 +56,15 @@ Result<std::shared_ptr<NoteTranscriber>> NoteTranscriber::load(std::shared_ptr<I
     // (contour), :1 (note) and :2 (onset).
     for (std::size_t i = 0; i < info->outputNames.size(); ++i) {
         const std::string& name = info->outputNames[i];
-        if (name.ends_with(":1"))
+        if (name.ends_with(":0"))
+            transcriber->contourOutput_ = i;
+        else if (name.ends_with(":1"))
             transcriber->noteOutput_ = i;
         else if (name.ends_with(":2"))
             transcriber->onsetOutput_ = i;
     }
-    if (transcriber->noteOutput_ == transcriber->onsetOutput_)
+    if (transcriber->noteOutput_ == transcriber->onsetOutput_ || transcriber->contourOutput_ == transcriber->noteOutput_
+        || transcriber->contourOutput_ == transcriber->onsetOutput_)
         return makeError(ErrorCode::InvalidArgument, "unexpected Basic Pitch output names");
     return transcriber;
 }
@@ -84,6 +94,7 @@ Result<NoteActivations> NoteTranscriber::analyse(const float* mono, std::size_t 
 
     out.frames.reserve(static_cast<std::size_t>(windows) * (keepTo - keepFrom) * kPianoKeys);
     out.onsets.reserve(out.frames.capacity());
+    out.contours.reserve(out.frames.capacity() / kPianoKeys * kContourBins);
     out.times.reserve(static_cast<std::size_t>(windows) * (keepTo - keepFrom));
     for (int first = 0; first < windows; first += kBatch) {
         if (cancel.isCancelled())
@@ -103,8 +114,10 @@ Result<NoteActivations> NoteTranscriber::analyse(const float* mono, std::size_t 
             return result.error();
         const TensorF& note = (*result)[noteOutput_];
         const TensorF& onset = (*result)[onsetOutput_];
+        const TensorF& contour = (*result)[contourOutput_];
         const std::size_t expected = static_cast<std::size_t>(count) * kWindowFrames * kPianoKeys;
-        if (note.data.size() != expected || onset.data.size() != expected)
+        if (note.data.size() != expected || onset.data.size() != expected
+            || contour.data.size() != expected / kPianoKeys * kContourBins)
             return makeError(ErrorCode::InvalidArgument, "unexpected Basic Pitch output shape");
         for (int w = 0; w < count; ++w) {
             const std::int64_t start = static_cast<std::int64_t>(first + w) * stride - pad;
@@ -117,6 +130,9 @@ Result<NoteActivations> NoteTranscriber::analyse(const float* mono, std::size_t 
                                   note.data.begin() + static_cast<std::ptrdiff_t>(row + kPianoKeys));
                 out.onsets.insert(out.onsets.end(), onset.data.begin() + static_cast<std::ptrdiff_t>(row),
                                   onset.data.begin() + static_cast<std::ptrdiff_t>(row + kPianoKeys));
+                const std::size_t contourRow = row / kPianoKeys * kContourBins;
+                out.contours.insert(out.contours.end(), contour.data.begin() + static_cast<std::ptrdiff_t>(contourRow),
+                                    contour.data.begin() + static_cast<std::ptrdiff_t>(contourRow + kContourBins));
                 out.times.push_back(t);
             }
         }
@@ -252,6 +268,80 @@ std::vector<PitchedNote> decodeNotes(const NoteActivations& act, const NoteDecod
         }
     }
     return notes;
+}
+
+void addPitchBends(const NoteActivations& act, std::vector<PitchedNote>& notes)
+{
+    const std::size_t n = act.count();
+    if (n == 0 || act.contours.size() != n * kContourBins)
+        return;
+    // A note that sounds while another does: the bend would move both, so
+    // neither gets one. A much weaker note (under half as strong) does not
+    // stop a stronger one's bend, only loses its own: Basic Pitch reads the
+    // upper harmonics of a bright tone as faint notes octaves up, and they
+    // would otherwise take the bends from every note they sit over.
+    std::vector<std::size_t> order(notes.size());
+    for (std::size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return notes[a].start < notes[b].start; });
+    std::vector<bool> overlaps(notes.size(), false);
+    std::vector<std::size_t> sounding;
+    for (std::size_t j : order) {
+        std::erase_if(sounding, [&](std::size_t a) { return notes[a].end <= notes[j].start; });
+        for (std::size_t a : sounding) {
+            const float weaker = std::min(notes[a].amplitude, notes[j].amplitude);
+            const float stronger = std::max(notes[a].amplitude, notes[j].amplitude);
+            if (weaker >= kBendRivalShare * stronger) {
+                overlaps[a] = true;
+                overlaps[j] = true;
+            } else {
+                overlaps[notes[a].amplitude < notes[j].amplitude ? a : j] = true;
+            }
+        }
+        sounding.push_back(j);
+    }
+    std::array<double, 2 * kBendReachBins + 1> weight{};
+    for (int d = -kBendReachBins; d <= kBendReachBins; ++d)
+        weight[static_cast<std::size_t>(d + kBendReachBins)] = std::exp(-0.5 * d * d / (kBendGaussianBins * kBendGaussianBins));
+
+    for (std::size_t j = 0; j < notes.size(); ++j) {
+        PitchedNote& note = notes[j];
+        note.bends.clear();
+        if (overlaps[j])
+            continue;
+        // Each key is the middle of its three bins. (Basic Pitch takes the
+        // first, 1/3 semitone flat: on Suno stems nearly every frame then
+        // read +1/3 semitone, 33 cents off notes that are in tune.)
+        const int centre = (note.key - kPianoLowestKey) * kContourBinsPerSemitone + kContourBinsPerSemitone / 2;
+        if (centre < 0 || centre >= kContourBins)
+            continue;
+        const int lo = std::max(0, centre - kBendReachBins);
+        const int hi = std::min(kContourBins - 1, centre + kBendReachBins);
+        const auto first = static_cast<std::size_t>(std::lower_bound(act.times.begin(), act.times.end(), note.start) - act.times.begin());
+        const auto last = static_cast<std::size_t>(std::lower_bound(act.times.begin(), act.times.end(), note.end) - act.times.begin());
+        float furthest = 0.0f;
+        std::vector<double> v(static_cast<std::size_t>(hi - lo + 1));
+        for (std::size_t t = first; t < last && t < n; ++t) {
+            const float* row = act.contours.data() + t * kContourBins;
+            for (int b = lo; b <= hi; ++b)
+                v[static_cast<std::size_t>(b - lo)] = row[b] * weight[static_cast<std::size_t>(b - centre + kBendReachBins)];
+            const auto best = static_cast<int>(std::max_element(v.begin(), v.end()) - v.begin());
+            double shift = 0.0;
+            if (best > 0 && best + 1 < static_cast<int>(v.size())) {
+                const double a = v[static_cast<std::size_t>(best - 1)];
+                const double b = v[static_cast<std::size_t>(best)];
+                const double c = v[static_cast<std::size_t>(best + 1)];
+                const double denom = a - 2.0 * b + c;
+                if (denom < 0.0)
+                    shift = std::clamp(0.5 * (a - c) / denom, -0.5, 0.5);
+            }
+            const auto semitones = static_cast<float>((lo + best + shift - centre) / kContourBinsPerSemitone);
+            note.bends.push_back({act.times[t], semitones});
+            furthest = std::max(furthest, std::abs(semitones));
+        }
+        if (furthest < kMinBendSemitones)
+            note.bends.clear();
+    }
 }
 
 } // namespace daw

@@ -1380,6 +1380,11 @@ void ProjectController::notesToMidi(const daw::TrackId& trackId, int grid)
                                   .arg(r.song.tracks.front().notes.size())
                                   .arg(trackName, keyName(lowest), keyName(highest), programName(r.program))
                                   .arg(grid > 0 ? tr("quantised to 1/%1 notes").arg(grid) : tr("as played"));
+            const auto bent = std::count_if(r.notes.begin(), r.notes.end(), [](const daw::PitchedNote& n) { return !n.bends.empty(); });
+            if (bent > 0)
+                message += QStringLiteral(" ")
+                           + (bent == 1 ? tr("1 note slides or wavers in pitch: it carries pitch bends.")
+                                        : tr("%1 notes slide or waver in pitch: they carry pitch bends.").arg(bent));
             message += QStringLiteral("\n\n");
             if (r.onBeats) {
                 message += tr("On the song's beats, tracked on %1 (%2 BPM, %3 bars): the file changes tempo on every beat, so it "

@@ -61,6 +61,14 @@ NoteDecodeParams noteDecodeParamsFor(const std::string& trackName)
     return params;
 }
 
+bool pitchBendsFor(const std::string& trackName)
+{
+    std::string n = trackName;
+    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto has = [&](const char* word) { return n.find(word) != std::string::npos; };
+    return !(has("bass") || has("piano") || has("keys") || has("keyboard") || has("organ"));
+}
+
 int noteVelocity(float amplitude) noexcept
 {
     // Basic Pitch's mapping: velocity = 127 x mean activation.
@@ -103,6 +111,36 @@ MidiSong composeNoteMidi(const std::vector<PitchedNote>& notes, const BeatTrack&
     part.notes.reserve(placed.size());
     for (const auto& [at, event] : placed)
         part.notes.push_back(event);
+
+    // Pitch bends, moved with the note when its start is quantised and kept
+    // within it; each bent note ends with the bend back at none. At a tick,
+    // the last value written wins; a value repeated is left out.
+    std::vector<MidiPitchBend> bends;
+    for (const PitchedNote& note : notes) {
+        if (note.bends.empty())
+            continue;
+        const std::int64_t played = timeline.tick(note.start);
+        const std::int64_t start = timeline.tick(note.start, grid);
+        const std::int64_t end = std::max(start + step, timeline.tick(note.end, grid));
+        for (const PitchBendPoint& p : note.bends) {
+            const std::int64_t at = std::clamp(timeline.tick(p.seconds) - played + start, start, end - 1);
+            const int value = static_cast<int>(std::lround(p.semitones * 8192.0 / kNoteBendRange));
+            bends.push_back({at, std::clamp(value, -8192, 8191)});
+        }
+        bends.push_back({end, 0});
+    }
+    std::stable_sort(bends.begin(), bends.end(), [](const MidiPitchBend& a, const MidiPitchBend& b) { return a.tick < b.tick; });
+    int current = 0;
+    for (std::size_t i = 0; i < bends.size(); ++i) {
+        if (i + 1 < bends.size() && bends[i + 1].tick == bends[i].tick)
+            continue;
+        if (bends[i].value != current) {
+            part.bends.push_back(bends[i]);
+            current = bends[i].value;
+        }
+    }
+    if (!part.bends.empty())
+        part.bendRangeSemitones = kNoteBendRange;
     song.tracks.push_back(std::move(part));
     return song;
 }
@@ -138,6 +176,8 @@ Result<NoteMidiResult> notesToMidi(const AudioAsset& audio, const NoteTranscribe
     result.notes = decodeNotes(*activations, options.decode ? *options.decode : noteDecodeParamsFor(name));
     if (result.notes.empty())
         return makeError(ErrorCode::InvalidArgument, "no notes found");
+    if (options.pitchBends.value_or(pitchBendsFor(name)))
+        addPitchBends(*activations, result.notes);
     std::sort(result.notes.begin(), result.notes.end(), [](const PitchedNote& a, const PitchedNote& b) {
         return a.start != b.start ? a.start < b.start : a.key < b.key;
     });

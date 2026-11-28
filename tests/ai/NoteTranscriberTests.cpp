@@ -212,4 +212,74 @@ TEST_CASE("Silence holds no notes", "[ai][onnx][notes]")
     CHECK(shortInput->count() == 4); // frames at samples 0, 256, 512 and 768
 }
 
+TEST_CASE("Pitch bends follow vibrato and a glide, and leave a steady note alone", "[ai][onnx][notes][bends]")
+{
+    // Three sung-like notes (eight harmonics, 30 ms attack, held), 0.4 s
+    // apart: a steady A4, an A3 with vibrato of half a semitone at 5.5 Hz,
+    // and an E4 that glides a semitone up through its middle.
+    const double rate = NoteTranscriber::kSampleRate;
+    struct Sung {
+        double start, end;
+        int key;
+        int shape; // 0 steady, 1 vibrato, 2 glide
+    };
+    const Sung sung[] = {{0.5, 2.0, 69, 0}, {2.4, 3.9, 57, 1}, {4.3, 5.8, 64, 2}};
+    const auto truth = [&](const Sung& s, double t) { // semitones from the key
+        if (s.shape == 1)
+            return 0.5 * std::sin(2.0 * 3.14159265358979 * 5.5 * (t - s.start));
+        if (s.shape == 2)
+            return std::clamp((t - (s.start + 0.5)) / 0.5, 0.0, 1.0);
+        return 0.0;
+    };
+    std::vector<float> audio(static_cast<std::size_t>(6.5 * rate), 0.0f);
+    for (const Sung& s : sung) {
+        double phase = 0.0;
+        for (auto i = static_cast<std::size_t>(s.start * rate); i < static_cast<std::size_t>(s.end * rate); ++i) {
+            const double t = static_cast<double>(i) / rate;
+            const double hz = 440.0 * std::pow(2.0, (s.key + truth(s, t) - 69.0) / 12.0);
+            phase += 2.0 * 3.14159265358979 * hz / rate;
+            double v = 0.0;
+            for (int k = 1; k <= 8; ++k)
+                v += std::sin(k * phase) / k;
+            const double envelope = std::min({1.0, (t - s.start) / 0.03, (s.end - t) / 0.03});
+            audio[i] = static_cast<float>(0.2 * envelope * v);
+        }
+    }
+    auto backend = createOnnxBackend();
+    REQUIRE(backend.ok());
+    auto transcriber = NoteTranscriber::load(*backend);
+    REQUIRE(transcriber.ok());
+    auto activations = (*transcriber)->analyse(audio.data(), audio.size());
+    REQUIRE(activations.ok());
+    REQUIRE(activations->contours.size() == activations->count() * kContourBins);
+    NoteDecodeParams params;
+    params.onsetThreshold = 0.6f;
+    std::vector<PitchedNote> notes = decodeNotes(*activations, params);
+    addPitchBends(*activations, notes);
+
+    for (const Sung& s : sung) {
+        // The note's pitch (key + bend) against the truth, over the frames
+        // of the notes found inside it (a glide may come out as two notes).
+        std::vector<double> errors;
+        bool bent = false;
+        for (const PitchedNote& n : notes) {
+            if (n.end <= s.start || n.start >= s.end)
+                continue;
+            bent = bent || !n.bends.empty();
+            for (const PitchBendPoint& p : n.bends)
+                if (p.seconds > s.start + 0.05 && p.seconds < s.end - 0.05)
+                    errors.push_back(std::abs(n.key + p.semitones - (s.key + truth(s, p.seconds))));
+        }
+        std::sort(errors.begin(), errors.end());
+        const double median = errors.empty() ? 99.0 : errors[errors.size() / 2];
+        INFO("note " << s.key << " shape " << s.shape << ": " << errors.size() << " bend frames, median error " << 100.0 * median << " cents");
+        if (s.shape == 0) {
+            CHECK_FALSE(bent);
+        } else {
+            CHECK(bent);
+            CHECK(median <= 0.15);
+        }
+    }
+}
+
 #endif

@@ -28,11 +28,18 @@ struct MidiNoteEvent {
     int velocity = 100; // 1..127
 };
 
+struct MidiPitchBend {
+    std::int64_t tick = 0;
+    int value = 0; // -8192..8191; 0: no bend
+};
+
 struct MidiTrackData {
     std::string name;
     int channel = 0; // 0..15
     std::vector<MidiNoteEvent> notes;
     int program = -1; // General MIDI program 0..127 set at the start; -1: none
+    std::vector<MidiPitchBend> bends; // in tick order; at a note's tick, before the note starts
+    int bendRangeSemitones = 0;       // > 0: set at the start (registered parameter 0); else the player's default (2)
 };
 
 struct MidiTempoEvent {

@@ -10,6 +10,7 @@
 //   notes-to-midi <stem.wav | part.mid --soundfont=file.sf2> [--reference=ref.mid] [--out=file.mid]
 //                 [--beats=drums.wav] [--grid=16] [--tolerance=ms] [--onset=0.5] [--frame=0.3]
 //                 [--min-note=ms] [--lowest=key] [--highest=key] [--shift=ms | --lags=ms,ms | --lag-file=drum-lags.txt] [--dump=notes.txt]
+//                 [--bends | --no-bends] [--dump-bends=bends.txt]
 //
 // A MIDI input is rendered through the SoundFont and transcribed back against
 // itself, so the reference is exact. Otherwise the reference may be offset
@@ -156,6 +157,11 @@ int main(int argc, char** argv)
 
     NoteMidiOptions options;
     options.grid = std::stoi(option(argc, argv, "grid", "0"));
+    // Pitch bends as the app chooses for the file's name, unless --bends or --no-bends.
+    if (std::any_of(argv + 1, argv + argc, [](const char* a) { return std::string(a) == "--no-bends"; }))
+        options.pitchBends = false;
+    else if (std::any_of(argv + 1, argv + argc, [](const char* a) { return std::string(a) == "--bends"; }))
+        options.pitchBends = true;
     // Decoding as the app does for the file's name, unless overridden.
     NoteDecodeParams& decode = options.decode.emplace(noteDecodeParamsFor(pathToUtf8(input.stem())));
     if (const std::string v = option(argc, argv, "onset"); !v.empty())
@@ -194,6 +200,16 @@ int main(int argc, char** argv)
         std::FILE* f = std::fopen(dump.c_str(), "w");
         for (const PitchedNote& n : result->notes)
             std::fprintf(f, "%.4f %.4f %d %.3f\n", n.start, n.end, n.key, n.amplitude);
+        std::fclose(f);
+    }
+    if (const std::string dump = option(argc, argv, "dump-bends"); !dump.empty()) {
+        // Each note ("N start end key"), then its bend points ("B seconds semitones").
+        std::FILE* f = std::fopen(dump.c_str(), "w");
+        for (const PitchedNote& n : result->notes) {
+            std::fprintf(f, "N %.4f %.4f %d\n", n.start, n.end, n.key);
+            for (const PitchBendPoint& b : n.bends)
+                std::fprintf(f, "B %.4f %.3f\n", b.seconds, b.semitones);
+        }
         std::fclose(f);
     }
 

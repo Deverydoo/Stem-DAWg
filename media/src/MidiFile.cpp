@@ -6,6 +6,7 @@
 #include <daw/core/Files.h>
 
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <tuple>
 
@@ -32,7 +33,7 @@ void putBig(std::string& out, std::uint32_t value, int bytes)
 
 struct Event {
     std::int64_t tick;
-    int order; // at the same tick: meta first, then note-offs, then note-ons
+    int order; // at the same tick: meta and set-up first, then note-offs and pitch bends, then note-ons
     std::string bytes;
 };
 
@@ -95,6 +96,19 @@ std::string encodeMidiFile(const MidiSong& song)
         const char channel = static_cast<char>(track.channel & 0x0F);
         if (track.program >= 0)
             events.push_back({0, 0, std::string{static_cast<char>(0xC0 | channel), static_cast<char>(std::min(track.program, 127))}});
+        if (track.bendRangeSemitones > 0) {
+            // Registered parameter 0 (pitch bend range), then the null
+            // parameter so a later data entry changes nothing.
+            const char cc = static_cast<char>(0xB0 | channel);
+            const char range = static_cast<char>(std::min(track.bendRangeSemitones, 24));
+            for (const auto& [controller, value] : {std::pair<char, char>{101, 0}, {100, 0}, {6, range}, {38, 0}, {101, 127}, {100, 127}})
+                events.push_back({0, 0, std::string{cc, controller, value}});
+        }
+        for (const MidiPitchBend& b : track.bends) {
+            const int value = std::clamp(b.value, -8192, 8191) + 8192;
+            events.push_back({b.tick, 1, std::string{static_cast<char>(0xE0 | channel), static_cast<char>(value & 0x7F),
+                                                     static_cast<char>((value >> 7) & 0x7F)}});
+        }
         for (const MidiNoteEvent& n : track.notes) {
             const char key = static_cast<char>(std::clamp(n.key, 0, 127));
             events.push_back({n.tick, 2, std::string{static_cast<char>(0x90 | channel), key, static_cast<char>(std::clamp(n.velocity, 1, 127))}});

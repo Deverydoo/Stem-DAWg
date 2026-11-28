@@ -34,12 +34,24 @@ namespace daw {
 inline constexpr int kPianoLowestKey = 21; // A0, the model's first key
 inline constexpr int kPianoKeys = 88;
 
-/// The model's activations, one row of kPianoKeys per frame.
+/// The model's pitch contour: a third of a semitone per bin, bin 0 at A0
+/// (key k at bin 3 * (k - 21)).
+inline constexpr int kContourBinsPerSemitone = 3;
+inline constexpr int kContourBins = kPianoKeys * kContourBinsPerSemitone;
+
+/// The model's activations, one row of kPianoKeys per frame (contours: one
+/// row of kContourBins).
 struct NoteActivations {
-    std::vector<float> frames;  // a note sounds (0..1)
-    std::vector<float> onsets;  // a note starts (0..1)
-    std::vector<double> times;  // each frame's time in seconds
+    std::vector<float> frames;   // a note sounds (0..1)
+    std::vector<float> onsets;   // a note starts (0..1)
+    std::vector<float> contours; // the pitch sounds, finer (0..1); may be empty
+    std::vector<double> times;   // each frame's time in seconds
     std::size_t count() const noexcept { return times.size(); }
+};
+
+struct PitchBendPoint {
+    double seconds = 0.0;
+    float semitones = 0.0f; // from the note's key
 };
 
 struct PitchedNote {
@@ -47,6 +59,7 @@ struct PitchedNote {
     double end = 0.0;
     int key = 60;       // MIDI key
     float amplitude = 0.0f; // the mean activation over the note (0..1)
+    std::vector<PitchBendPoint> bends; // the pitch through the note, one point per frame; empty: none
 };
 
 /// Basic Pitch's decoding parameters; the defaults are its own.
@@ -62,6 +75,14 @@ struct NoteDecodeParams {
 
 /// Decodes notes from activations, in no particular order.
 std::vector<PitchedNote> decodeNotes(const NoteActivations& activations, const NoteDecodeParams& params = {});
+
+/// Gives each note its pitch bends from the contours, as Basic Pitch does
+/// (get_pitch_bends): per frame, the strongest contour bin within 25 bins
+/// (8 semitones) of the note's key, weighed by a Gaussian (5 bins) around
+/// it; refined between bins by a parabola. A note that sounds while another
+/// does gets none (a pitch bend moves the whole channel), nor does one that
+/// never strays 15 cents from its key. Nothing without contours.
+void addPitchBends(const NoteActivations& activations, std::vector<PitchedNote>& notes);
 
 class NoteTranscriber {
 public:
@@ -87,6 +108,7 @@ private:
     std::string input_;
     std::size_t noteOutput_ = 0;  // index of each output in the run's results
     std::size_t onsetOutput_ = 0;
+    std::size_t contourOutput_ = 0;
 };
 
 } // namespace daw

@@ -42,6 +42,16 @@ int generalMidiProgramFor(const std::string& trackName);
 /// where a lower threshold splits held notes.
 NoteDecodeParams noteDecodeParamsFor(const std::string& trackName);
 
+/// The pitch bend range written to note files, in semitones (the General
+/// MIDI default, which every player follows).
+inline constexpr int kNoteBendRange = 2;
+
+/// Whether a track's notes get pitch bends, by its name: voices, guitars,
+/// synths, strings and winds do; bass does not (on a Suno bass stem the
+/// bends moved notes that were in tune 9 cents off to 18), nor piano, keys
+/// or organ, which cannot bend.
+bool pitchBendsFor(const std::string& trackName);
+
 /// MIDI velocity from a note's mean activation (0..1).
 int noteVelocity(float amplitude) noexcept;
 
@@ -49,9 +59,13 @@ struct NoteMidiOptions {
     int grid = 0;     // notes per whole note to quantise starts and ends to (16: sixteenths); 0 = as played
     int program = -1; // General MIDI program; -1 = from the track name
     std::optional<NoteDecodeParams> decode; // none = noteDecodeParamsFor(the track name)
+    std::optional<bool> pitchBends; // slides and vibrato as pitch bends (addPitchBends); none = pitchBendsFor(the track name)
 };
 
 /// The MIDI file for notes on a beat track (no beats: 120 BPM, as played).
+/// Notes' pitch bends go with them (moved with a quantised start), within
+/// a bend range of kNoteBendRange semitones, and back to none after each
+/// bent note.
 MidiSong composeNoteMidi(const std::vector<PitchedNote>& notes, const BeatTrack& beats, int grid, int program,
                          const std::string& name);
 

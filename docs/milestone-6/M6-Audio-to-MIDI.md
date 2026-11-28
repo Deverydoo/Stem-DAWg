@@ -170,6 +170,26 @@ Measured on Suno's MIDI parts rendered through the FluidR3_GM SoundFont (exact b
 
 The real stems are scored against Suno's MIDI aligned per 10-second window (it runs early by a varying amount, section 1), so that column says as much about Suno's MIDI as about the transcription. Where notes come out wrong, it is mostly octaves: a low note read an octave up, or a bright tone's upper partials read as notes two or three octaves above it. Notes are not dropped for sitting an octave above another, since octave doublings are real in these songs (Suno's bass parts are doubled throughout).
 
+### Pitch bends
+
+Basic Pitch also gives a pitch contour, a third of a semitone per bin, and its own code turns it into a bend curve for each note (`get_pitch_bends`): per frame, the strongest contour bin within 25 bins (8 semitones) of the note's key, weighed by a Gaussian of 5 bins around it. `addPitchBends` does the same, with three changes, each measured:
+
+- **The key's bin.** Basic Pitch takes bin 3 x (key - 21) as the key's own; on Suno stems nearly every frame then read +1/3 semitone, a bend of 33 cents on notes that are in tune. The key is the middle of its three bins, 3 x (key - 21) + 1.
+- **Between bins.** The strongest bin is refined by a parabola through its neighbours, so a bend is not held to steps of 33 cents.
+- **Ghost notes.** A bend moves the whole channel, so a note that sounds while another does gets none, as in Basic Pitch. But the model reads the upper harmonics of a bright tone as faint notes octaves up (0.35-0.39 against 0.8 for the note itself), and they took the bends from every note they sat over: an overlapping note under half as strong only loses its own bends now.
+
+A note that never strays 15 cents from its key keeps no bends. On synthesised sung notes (eight harmonics, held), the pitch read back (key + bend) follows vibrato of half a semitone at 5.5 Hz within 6 cents (median) and a glide of a semitone within 1.3 cents, and a steady note gets no bends.
+
+Suno's MIDI has no pitch bends to compare with, so on the stems the MIDI's pitch was compared with the stem's own (YIN, voiced frames inside notes that no other note overlaps, octave errors folded out), in cents:
+
+| Stem | Within 25 cents, key only → key + bend | Inside the bent notes: median error |
+|---|---|---|
+| Lead vocals, three songs | 0.81 → 0.83, 0.77 → 0.77, 0.75 → 0.77 | 8.2 → 7.1, 11.3 → 10.7, 13.3 → 10.8 |
+| Synth, two songs | 0.86 → 0.86, 0.83 → 0.83 | 8.2 → 5.2, 8.5 → 7.2 |
+| Bass | 0.63 → 0.62 | 9.1 → 17.8 |
+
+Suno's notes are mostly in tune (median 6-10 cents from the key), so there is little to bend; where the model bends, voices and synths come out a little closer to the stem, bass further off. So the bends are written by instrument, from the track's name: voices, guitars, synths, strings and winds get them; bass does not, nor piano, keys and organ, which cannot bend. (`notes-to-midi --bends` / `--no-bends` overrides.) The file sets a bend range of 2 semitones (the General MIDI default) at its start; each note's bends go with it when its start is quantised, and the bend returns to none where the note ends. Before the overlap rule and the key's bin were fixed, the bends moved in-tune vocal notes from 7 to 33 cents off.
+
 ### The file
 
 Each note becomes a note on its key, on channel 1, with the instrument chosen from the track's name (bass: Electric Bass, synth bass: Synth Bass, pad: Warm Pad, strings, electric piano, overdriven guitar for a lead guitar, choir for backing vocals...). Velocity is Basic Pitch's: 127 times the note's mean activation. When the project has a drum track (its name contains "drum", and it is not a MIDI track), the song's beats are tracked on it and the file uses the same tempo map as Drums to MIDI (`session/BeatTimeline`, shared by both), so the two files line up bar for bar. Without one, the file is a steady 120 BPM and the notes keep their played times. Notes can be quantised to sixteenths within the beat (start and end; a note never shrinks below a sixteenth); by default they are kept as played, since pitched parts are often played off the grid. One note is kept per key and start, and a note is shortened where the next one on its key starts.
@@ -196,6 +216,9 @@ Each note becomes a note on its key, on channel 1, with the instrument chosen fr
 - `daw_integration_tests` `[beats]`: without a drum track, the song's beats come from its audio tracks played together (at unity, muted or not; a MIDI track left out), within 30 ms for 95 %; with a drum track, from it alone.
 - `daw_media_tests` `[midifile]`: written files read back (notes, channels, velocities, tempo); 1,000 tempo changes stay exact to a microsecond; running status, velocity-0 note-offs, SMPTE time; broken and truncated files.
 - `daw_ai_tests` `[notes]`: the decoding on hand-made activations (a note from its onset to where the key stops sounding, a repeated note split at its second onset, a note without an onset found by the melodia pass, too-short notes and keys out of range dropped, onsets inferred from a jump); the model on a synthesised bass line with repeated sixteenths (F >= 0.85, starts within 10 ms median and 20 ms for 95 %) and on held chords over it (F >= 0.7); silence holds no notes.
+- `daw_ai_tests` `[bends]`: pitch bends on synthesised sung notes: vibrato followed within 15 cents (median), a glide likewise, none on a steady note.
+- `daw_integration_tests` `[bends]`: a note's bends written within it in units of the 2-semitone range, a repeated value left out, back to none at its end, moved with a quantised start; nothing written without bends; which track names get bends.
+- `daw_media_tests` `[midifile]`: pitch bends written with their range (registered parameter 0) and read back, before a note at the same tick.
 - `daw_media_tests` `[midifile]`: a track's instrument written as a program change before its notes.
 - `daw_integration_tests` `[notes]`: a bass track to MIDI on the song's beats (the notes, read back through the tempo map, on the audio within 30 ms for 90 %; Electric Bass; a tempo change per beat), quantised to sixteenths; a steady 120 BPM file without beats; a silent track refused; instruments and decoding from track names; one note per key and start, no note running into the next; the drum track found by name, not a MIDI track made from it.
 - `daw_integration_tests` `[drums]`: a drum track to MIDI: notes on the hits within 20 ms through the drifting tempo, a tempo change per beat that follows the drift, the project unchanged; quantisation within the beat, the lead-in and the pickup bar, velocities, as-played positions; a track without rhythm is refused.
