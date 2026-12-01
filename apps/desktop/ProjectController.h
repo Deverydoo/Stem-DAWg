@@ -111,6 +111,8 @@ public:
     void setTrackCleanup(const daw::TrackId& track, daw::TrackCleanup cleanup);
     /// Applies stem report fixes (track indices refer to the current report).
     void applyCleanupFixes(const std::vector<daw::CleanupFix>& fixes);
+    /// Mutes stem report tracks (indices refer to the current report), as one undo step.
+    void muteReportTracks(const std::vector<std::size_t>& tracks);
     /// A/B listening: plays every track without its clean-up. Not saved; renders
     /// and the stem report always include the clean-up.
     void setCleanupBypassed(bool bypassed);

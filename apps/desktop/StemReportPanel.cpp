@@ -21,7 +21,7 @@
 
 namespace {
 
-enum Column { ColTrack, ColShare, ColLoudness, ColPeak, ColActive, ColFloor, ColLowEnd, ColStereo, ColAttack, ColCleanup, ColNotes, ColCount };
+enum Column { ColTrack, ColShare, ColValue, ColLoudness, ColPeak, ColActive, ColFloor, ColLowEnd, ColStereo, ColAttack, ColCleanup, ColNotes, ColCount };
 
 constexpr int kShareRole = Qt::UserRole + 1;
 constexpr int kTrackRole = Qt::UserRole + 2;
@@ -127,6 +127,10 @@ StemReportPanel::StemReportPanel(QWidget* parent) : QWidget(parent)
     const std::pair<QString, QString> columns[ColCount] = {
         {tr("Stem"), tr("Track name, in arrangement order.")},
         {tr("Share"), tr("How much of the total energy of all stems this stem contributes, after its fader and pan.")},
+        {tr("Value"), tr("How much the song changes without this stem, where the stem plays (dB, all stems together,\n"
+                         "mute ignored). Drums and bass usually measure 3-6 dB, a lead vocal about 3 dB.\n"
+                         "Below %1 dB the stem adds almost nothing: it is junk, usually another stem leaking in.")
+                          .arg(daw::kJunkValueDb, 0, 'f', 1)},
         {tr("Loudness"), tr("Integrated loudness of the stem on its own (LUFS), after its fader.")},
         {tr("Peak"), tr("Highest sample level of the stem (dBFS), after its fader.")},
         {tr("Active"), tr("How much of the song the stem actually plays (above its noise bed).")},
@@ -159,7 +163,8 @@ StemReportPanel::StemReportPanel(QWidget* parent) : QWidget(parent)
     advice_->setSpacing(2);
     advice_->setToolTip(helpTip(tr("Advice"), tr("What the measurements suggest, most important first.\n"
                                                  "Red: a problem to fix. Orange: a suggested clean-up. Blue: information.\n"
-                                                 "Click an item to select its stem. Items with a \"Fix\" line can set up the clean-up for you.")));
+                                                 "Click an item to select its stem. Items with a \"Fix\" line can set up the clean-up for you;\n"
+                                                 "junk stems can be muted.")));
     connect(advice_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         const int track = item->data(kTrackRole).toInt();
         if (track < 0)
@@ -181,7 +186,11 @@ StemReportPanel::StemReportPanel(QWidget* parent) : QWidget(parent)
         const int row = advice_->currentRow();
         const QListWidgetItem* item = advice_->currentItem();
         const int index = item != nullptr ? item->data(kAdviceRole).toInt() : -1;
-        if (row >= 0 && index >= 0 && static_cast<std::size_t>(index) < adviceFixes_.size())
+        if (row < 0 || index < 0 || static_cast<std::size_t>(index) >= adviceFixes_.size())
+            return;
+        if (const auto mute = adviceMutes_[static_cast<std::size_t>(index)])
+            Q_EMIT muteRequested({*mute});
+        else
             Q_EMIT applyFixesRequested(adviceFixes_[static_cast<std::size_t>(index)]);
     });
     connect(applyAll_, &QPushButton::clicked, this, [this] {
@@ -191,8 +200,18 @@ StemReportPanel::StemReportPanel(QWidget* parent) : QWidget(parent)
         if (!all.empty())
             Q_EMIT applyFixesRequested(all);
     });
+    muteJunk_ = new QPushButton(tr("Mute Junk Stems"), this);
+    muteJunk_->setToolTip(helpTip(tr("Mute junk stems"), tr("Mutes every stem the song hardly changes without (Value below %1 dB):\n"
+                                                              "Suno's near-empty Woodwinds, Strings, Brass and Percussion stems, which\n"
+                                                              "mostly hold other stems leaking in. Undo brings them back.")
+                                                               .arg(daw::kJunkValueDb, 0, 'f', 1)));
+    connect(muteJunk_, &QPushButton::clicked, this, [this] {
+        if (!junk_.empty())
+            Q_EMIT muteRequested(junk_);
+    });
     auto* adviceButtons = new QHBoxLayout;
     adviceButtons->setContentsMargins(0, 0, 0, 0);
+    adviceButtons->addWidget(muteJunk_);
     adviceButtons->addStretch(1);
     adviceButtons->addWidget(applyFix_);
     adviceButtons->addWidget(applyAll_);
@@ -225,6 +244,8 @@ void StemReportPanel::setReport(const daw::StemReport* report, const std::vector
         table_->setRowCount(0);
         advice_->clear();
         adviceFixes_.clear();
+        adviceMutes_.clear();
+        junk_.clear();
     } else {
         const auto& m = report->mix;
         const bool clips = m.truePeakDbtp > 0.0 || report->mixOvers > 0;
@@ -256,9 +277,13 @@ void StemReportPanel::updateFixButtons()
         total += fixes.size();
     const QListWidgetItem* item = advice_->currentItem();
     const int index = item != nullptr ? item->data(kAdviceRole).toInt() : -1;
-    const bool selectedHasFix = index >= 0 && static_cast<std::size_t>(index) < adviceFixes_.size()
-                                && !adviceFixes_[static_cast<std::size_t>(index)].empty();
+    const bool valid = index >= 0 && static_cast<std::size_t>(index) < adviceFixes_.size();
+    const bool selectedMutes = valid && adviceMutes_[static_cast<std::size_t>(index)].has_value();
+    const bool selectedHasFix = valid && (!adviceFixes_[static_cast<std::size_t>(index)].empty() || selectedMutes);
     applyFix_->setEnabled(!running_ && selectedHasFix);
+    applyFix_->setText(selectedMutes ? tr("Mute Stem") : tr("Apply Fix"));
+    muteJunk_->setEnabled(!running_ && !junk_.empty());
+    muteJunk_->setText(junk_.empty() ? tr("Mute Junk Stems") : tr("Mute Junk Stems (%1)").arg(junk_.size()));
     applyAll_->setEnabled(!running_ && total > 0);
     applyAll_->setText(total > 0 ? tr("Apply All Fixes (%1)").arg(total) : tr("Apply All Fixes"));
 }
@@ -351,6 +376,9 @@ void StemReportPanel::fillTable(const daw::StemReport& report, const std::vector
         nameItem->setIcon(swatch(i < colors.size() ? colors[i] : QColor(Qt::gray)));
         nameItem->setData(kTrackRole, row);
         set(ColShare, percent(t.levelShare))->setData(kShareRole, t.levelShare);
+        const bool junk = t.songValueDb && *t.songValueDb < daw::kJunkValueDb && !t.silent;
+        set(ColValue, t.songValueDb && !t.silent ? tr("%1 dB").arg(*t.songValueDb, 0, 'f', t.songValueDb < 1.0 ? 2 : 1) : QStringLiteral("-"),
+            junk ? QColor(0xe0, 0xa0, 0x30) : QColor());
         if (t.silent) {
             for (int c = ColLoudness; c < ColNotes; ++c)
                 set(c, QStringLiteral("-"));
@@ -384,16 +412,21 @@ void StemReportPanel::fillAdvice(const daw::StemReport& report)
 {
     advice_->clear();
     adviceFixes_.clear();
+    adviceMutes_.clear();
+    junk_ = daw::junkTracks(report);
     for (std::size_t i = 0; i < report.advice.size(); ++i) {
         const auto& a = report.advice[i];
         QString text = QString::fromStdString(a.message);
         for (const auto& fix : a.fixes)
             text += QStringLiteral("\n") + tr("Fix: %1").arg(describeFix(report, fix));
+        if (a.mute && a.track)
+            text += QStringLiteral("\n") + tr("Fix: mute %1").arg(QString::fromStdString(report.tracks[*a.track].name));
         auto* item = new QListWidgetItem(severityIcon(a.severity), text, advice_);
         item->setData(kTrackRole, a.track ? static_cast<int>(*a.track) : -1);
         item->setData(kAdviceRole, static_cast<int>(i));
         item->setToolTip(text);
         adviceFixes_.push_back(a.fixes);
+        adviceMutes_.push_back(a.mute ? a.track : std::nullopt);
     }
     if (report.advice.empty())
         new QListWidgetItem(tr("Nothing to report: the stems look clean."), advice_);

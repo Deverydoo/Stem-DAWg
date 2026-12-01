@@ -161,9 +161,12 @@ TEST_CASE("Stem report measures each stem and finds the known problems", "[sessi
     REQUIRE(shared != nullptr);
     CHECK(shared->track == perc);       // the stem to high-pass
     CHECK(shared->otherTrack == bass);  // the owner of the low end
-    const auto* leftovers = findAdvice(report, "residue", residue);
+    // The residue repeats the synth 31 dB down: junk, to mute (and no residue note on top).
+    const auto* leftovers = findAdvice(report, "junk", residue);
     REQUIRE(leftovers != nullptr);
     CHECK(leftovers->otherTrack == lead);
+    CHECK(leftovers->mute);
+    CHECK(findAdvice(report, "residue", residue) == nullptr);
     CHECK(findAdvice(report, "mono", lead) != nullptr);
     for (std::size_t i = 1; i < report.advice.size(); ++i)
         CHECK(report.advice[i - 1].severity <= report.advice[i].severity);
@@ -281,6 +284,118 @@ TEST_CASE("Stem report refuses empty projects and honours cancellation", "[sessi
     const auto result = analyzeStems(f.model, f.pool, {}, cancel.token());
     REQUIRE_FALSE(result.ok());
     CHECK(result.error().code == ErrorCode::Cancelled);
+}
+
+TEST_CASE("Stem report finds junk stems by their song value and mutes them", "[session][stems][junk]")
+{
+    Fixture f;
+    f.model.sampleRate = kRate;
+    const std::size_t lead = f.add("Synth", synth(0.5f));
+    const std::size_t bass = f.add("Bass", gatedBass(0.5f, 0.0f));
+    // Woodwinds: the synth leaking in, 34 dB down, for the first 3 s only.
+    auto leak = synth(0.01f);
+    std::fill(leak->channels[0].begin() + static_cast<std::ptrdiff_t>(3.0 * kRate), leak->channels[0].end(), 0.0f);
+    const std::size_t woodwinds = f.add("Woodwinds", leak);
+    // Strings: a part of its own, quiet but alone in its range (2.5 kHz, half the time).
+    const auto frames = static_cast<std::int64_t>(kSeconds * kRate);
+    auto own = AudioAsset::create(1, frames, kRate);
+    for (std::int64_t i = 0; i < frames; ++i) {
+        const double t = static_cast<double>(i) / kRate;
+        own->channels[0][static_cast<std::size_t>(i)] =
+            std::fmod(t, 2.0) < 1.0 ? 0.05f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 2500.0 * t)) : 0.0f;
+    }
+    const std::size_t strings = f.add("Strings", own);
+
+    const auto result = analyzeStems(f.model, f.pool);
+    REQUIRE(result.ok());
+    const StemReport& report = *result;
+    const auto& w = report.tracks[woodwinds];
+    REQUIRE(w.songValueDb.has_value());
+    CHECK(*w.songValueDb < 0.2); // 20 log10(1.02) = 0.17 dB in the synth's bands
+    CHECK(w.playingFraction == Approx(0.25).margin(0.03));
+    REQUIRE(w.resembles.has_value());
+    CHECK(*w.resembles == lead);
+    CHECK(w.resemblance > 0.99);
+    CHECK(w.resemblanceOverlap == Approx(1.0));
+    CHECK(*report.tracks[lead].songValueDb > 1.0);
+    CHECK(*report.tracks[bass].songValueDb > 1.0);
+    CHECK(*report.tracks[strings].songValueDb > kJunkValueDb);
+    CHECK(report.tracks[strings].playingFraction == Approx(0.5).margin(0.05)); // 85 ms frames straddle the edges
+
+    const auto* junk = findAdvice(report, "junk", woodwinds);
+    REQUIRE(junk != nullptr);
+    CHECK(junk->severity == AdviceSeverity::Suggestion);
+    CHECK(junk->mute);
+    CHECK(junk->otherTrack == lead);
+    CHECK(findAdvice(report, "junk", strings) == nullptr);
+    CHECK(findAdvice(report, "junk", lead) == nullptr);
+    // Junk gets no other advice (no bleed note with the synth it leaks from).
+    for (const StemAdvice& a : report.advice)
+        if (a.code != "junk")
+            CHECK((a.track != woodwinds && a.otherTrack != woodwinds));
+    CHECK(junkTracks(report) == std::vector<std::size_t>{woodwinds});
+    const auto json = toJson(report);
+    CHECK(json["tracks"][woodwinds]["songValueDb"].get<double>() == Approx(*w.songValueDb));
+    CHECK(json["tracks"][woodwinds]["resembles"] == lead);
+    bool listed = false;
+    for (const auto& a : json["advice"])
+        listed = listed || (a["code"] == "junk" && a.value("mute", false));
+    CHECK(listed);
+
+    // Muting: once, then nothing left to do; measured again it is reported as muted, without a mute action.
+    CHECK(muteTracks(f.model, report, junkTracks(report)) == 1);
+    CHECK(f.model.tracks[woodwinds].muted);
+    CHECK(muteTracks(f.model, report, junkTracks(report)) == 0);
+    const auto again = analyzeStems(f.model, f.pool);
+    REQUIRE(again.ok());
+    const auto* muted = findAdvice(*again, "junk", woodwinds);
+    REQUIRE(muted != nullptr);
+    CHECK(muted->severity == AdviceSeverity::Info);
+    CHECK_FALSE(muted->mute);
+    CHECK(junkTracks(*again).empty());
+    CHECK(*again->tracks[woodwinds].songValueDb == Approx(*w.songValueDb).margin(1e-6)); // mute does not change the value
+}
+
+TEST_CASE("Advice rules: a stem that is part of another stem's part", "[session][stems][junk]")
+{
+    StemReport report;
+    report.mix.integratedLufs = -14.0;
+    report.mix.truePeakDbtp = -3.0;
+    auto stem = [](const char* name, double value, std::optional<std::size_t> like, double resemblance, double overlap) {
+        TrackStemReport t;
+        t.name = name;
+        t.loudness.integratedLufs = -20.0;
+        t.levelShare = 0.2;
+        t.songValueDb = value;
+        t.playingFraction = 0.6;
+        t.resembles = like;
+        t.resemblance = resemblance;
+        t.resemblanceOverlap = overlap;
+        return t;
+    };
+    report.tracks = {stem("Synth", 1.6, 1, 0.77, 0.76), stem("Keyboard", 0.9, 0, 0.77, 1.0),
+                     stem("Lead Vocals", 3.0, 3, 0.86, 0.5), stem("Backing Vocals", 1.5, 2, 0.86, 1.0),
+                     stem("Brass", 0.6, 0, 0.70, 1.0)};
+    for (std::size_t a = 0; a < report.tracks.size(); ++a)
+        for (std::size_t b = a + 1; b < report.tracks.size(); ++b)
+            report.pairs.push_back({a, b, {}});
+    report.advice = adviseStems(report);
+    const auto* part = findAdvice(report, "part-of", 1);
+    REQUIRE(part != nullptr);
+    CHECK(part->otherTrack == 0u);
+    CHECK(part->severity == AdviceSeverity::Info);
+    CHECK_FALSE(part->mute);
+    CHECK(findAdvice(report, "part-of", 0) == nullptr); // plays on its own too
+    CHECK(findAdvice(report, "part-of", 3) == nullptr); // adds 1.5 dB: more than a split part
+    CHECK(findAdvice(report, "part-of", 4) == nullptr); // not alike enough
+    CHECK(findAdvice(report, "junk") == nullptr);
+    CHECK(junkTracks(report).empty());
+
+    report.tracks[1].songValueDb = 0.3;
+    report.advice = adviseStems(report);
+    CHECK(findAdvice(report, "part-of", 1) == nullptr);
+    REQUIRE(findAdvice(report, "junk", 1) != nullptr);
+    CHECK(findAdvice(report, "junk", 1)->otherTrack == std::nullopt); // 0.77 is too unlike to name a leak
 }
 
 TEST_CASE("Advice rules: a small low-end stem and Suno's Other stem", "[session][stems]")

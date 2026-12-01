@@ -696,6 +696,23 @@ void ProjectController::applyCleanupFixes(const std::vector<daw::CleanupFix>& fi
     Q_EMIT statusMessage(tr("Clean-up set on %n track(s). Analyze again to measure the result.", nullptr, static_cast<int>(changed)));
 }
 
+void ProjectController::muteReportTracks(const std::vector<std::size_t>& tracks)
+{
+    if (!stemReport_ || tracks.empty())
+        return;
+    std::size_t changed = 0;
+    applyEdit(tracks.size() == 1 ? tr("Mute") : tr("Mute Junk Stems"), {}, [&](daw::ProjectModel& model) {
+        changed = daw::muteTracks(model, *stemReport_, tracks);
+        return changed > 0;
+    });
+    if (changed == 0) {
+        Q_EMIT statusMessage(tr("Those stems are already muted"));
+        return;
+    }
+    Q_EMIT mixerChanged();
+    Q_EMIT statusMessage(tr("Muted %n junk stem(s). Undo (Ctrl+Z) brings them back.", nullptr, static_cast<int>(changed)));
+}
+
 void ProjectController::setCleanupBypassed(bool bypassed)
 {
     if (cleanupBypassed_ == bypassed)

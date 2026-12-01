@@ -14,7 +14,7 @@ class QTableWidget;
 
 /// Shows the stem report: the mix summary, one row of measurements per stem
 /// and the advice list. Clicking advice about a stem selects its row; advice
-/// with a clean-up fix can be applied from here.
+/// with a clean-up fix can be applied from here, and junk stems muted.
 class StemReportPanel final : public QWidget {
     Q_OBJECT
 
@@ -29,6 +29,7 @@ Q_SIGNALS:
     void analyzeRequested();
     void trackActivated(int trackIndex);
     void applyFixesRequested(const std::vector<daw::CleanupFix>& fixes);
+    void muteRequested(const std::vector<std::size_t>& reportTracks);
 
 private:
     void fillTable(const daw::StemReport& report, const std::vector<QColor>& colors);
@@ -44,6 +45,9 @@ private:
     QListWidget* advice_ = nullptr;
     QPushButton* applyFix_ = nullptr;
     QPushButton* applyAll_ = nullptr;
+    QPushButton* muteJunk_ = nullptr;
     std::vector<std::vector<daw::CleanupFix>> adviceFixes_; // per advice item
+    std::vector<std::optional<std::size_t>> adviceMutes_;  // per advice item: the track it suggests muting
+    std::vector<std::size_t> junk_;                         // tracks the advice suggests muting
     bool running_ = false;
 };

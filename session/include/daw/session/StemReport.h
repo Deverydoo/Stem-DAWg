@@ -9,6 +9,7 @@
 //
 // What it answers, for AI-separated stems (Suno and similar) in particular:
 //  * How much does each stem contribute, and is any of it just residue?
+//  * Which stems add almost nothing to the song (junk to mute)?
 //  * Where is the noise bed of each stem, and does it have gaps to clean?
 //  * Which stems share the same low end (a kick or bass doubled across stems)?
 //  * Which stems bleed into each other?
@@ -107,7 +108,27 @@ struct TrackStemReport {
     double lowSideShare = 0.0;        // fraction of all stems' side energy below kLowEndHz
     std::array<MonoBand, kMonoBandCount> mono{}; // per kMonoBandEdgesHz range
     TrackCleanup cleanup;             // the chain in place when measured
+    // Song value: how much the song (all stems together, mute ignored) changes
+    // without this stem, measured only where the stem plays: the mean over
+    // those frames of the RMS, over 48 log bands from 40 Hz to 10 kHz, of
+    // 10 log10(song / song without it). Empty when it never plays. Drums and
+    // bass of a Suno song measure 4-5 dB; stems that are mostly another
+    // stem's leakage measure under kJunkValueDb.
+    std::optional<double> songValueDb;
+    double playingFraction = 0.0;     // frames within kPlayingRangeDb of its loudest frame
+    // The stem it sounds most like where both play (median cosine of their
+    // magnitude spectra, 60 Hz-5 kHz), and the share of its playing time the
+    // other plays too. Only stems playing along for at least half of its
+    // playing time (and 2 s) count; empty when there is none.
+    std::optional<std::size_t> resembles; // index into StemReport::tracks
+    double resemblance = 0.0;
+    double resemblanceOverlap = 0.0;
 };
+
+/// A stem whose song value (TrackStemReport::songValueDb) is below this adds
+/// almost nothing: the report suggests muting it. Tuned on 35 Suno songs.
+inline constexpr double kJunkValueDb = 0.4;
+inline constexpr double kPlayingRangeDb = 30.0;
 
 struct StemPairReport {
     std::size_t a = 0; // indices into StemReport::tracks
@@ -143,6 +164,7 @@ struct StemAdvice {
     std::optional<std::size_t> otherTrack;
     std::string message;              // plain language, English
     std::vector<CleanupFix> fixes;    // clean-up settings that address it (may be empty)
+    bool mute = false;                // muting `track` addresses it (junk stems)
 };
 
 struct StemReport {
@@ -177,6 +199,13 @@ std::vector<CleanupFix> allCleanupFixes(const StemReport& report);
 /// Applies fixes to the model's tracks (matched by the report's track ids).
 /// Returns the number of tracks whose chain changed.
 std::size_t applyCleanupFixes(ProjectModel& model, const StemReport& report, const std::vector<CleanupFix>& fixes);
+
+/// The tracks the advice suggests muting (junk stems), in advice order.
+std::vector<std::size_t> junkTracks(const StemReport& report);
+
+/// Mutes the given report tracks in the model (matched by the report's track
+/// ids). Returns the number of tracks that were not muted before.
+std::size_t muteTracks(ProjectModel& model, const StemReport& report, const std::vector<std::size_t>& tracks);
 
 /// Short summary of a chain, e.g. "HP 120 Hz 24 dB/oct, expander -44 dB, DC"; empty when it has no stages.
 std::string describeCleanup(const TrackCleanup& cleanup);

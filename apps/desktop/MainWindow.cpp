@@ -495,6 +495,18 @@ void MainWindow::buildMenus()
         else
             statusBar()->showMessage(tr("Run the stem report first (Ctrl+R)"), 6000);
     })->setStatusTip(tr("Set up every clean-up the stem report suggests"));
+    cleanup->addAction(tr("Mute &Junk Stems"), this, [this] {
+        const daw::StemReport* report = project_->stemReport();
+        if (report == nullptr) {
+            statusBar()->showMessage(tr("Run the stem report first (Ctrl+R)"), 6000);
+            return;
+        }
+        const auto junk = daw::junkTracks(*report);
+        if (junk.empty())
+            statusBar()->showMessage(tr("The stem report found no junk stems to mute"), 6000);
+        else
+            project_->muteReportTracks(junk);
+    })->setStatusTip(tr("Mute the stems the song hardly changes without (the stem report's junk stems)"));
     cleanup->addAction(tr("Suppress &Bleed in All Stems"), this, [this] {
         const auto tracks = daw::bleedTracks(project_->model());
         if (tracks.size() < 2) {
@@ -581,6 +593,8 @@ void MainWindow::connectSignals()
     connect(stemPanel_, &StemReportPanel::analyzeRequested, this, [this] { project_->runStemReport(); });
     connect(stemPanel_, &StemReportPanel::applyFixesRequested, this,
             [this](const std::vector<daw::CleanupFix>& fixes) { project_->applyCleanupFixes(fixes); });
+    connect(stemPanel_, &StemReportPanel::muteRequested, this,
+            [this](const std::vector<std::size_t>& tracks) { project_->muteReportTracks(tracks); });
     connect(stemPanel_, &StemReportPanel::trackActivated, this, [this](int index) {
         const daw::StemReport* report = project_->stemReport();
         if (report != nullptr && index >= 0 && static_cast<std::size_t>(index) < report->tracks.size())

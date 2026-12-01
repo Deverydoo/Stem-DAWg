@@ -21,6 +21,7 @@
 #include <complex>
 #include <cstdarg>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <numbers>
 
@@ -98,6 +99,25 @@ constexpr double kResonanceMinBandShare = 0.10;
 constexpr double kWideLowEndDb = -12.0;
 constexpr double kWideLowEndShare = 0.10;
 constexpr double kMonoLossDb = -2.0;
+// Song value (TrackStemReport::songValueDb) and resemblance, on the 4096-point
+// frames. The song counts where it is within kValueSongRangeDb of its loudest
+// frame. Resemblance needs kResembleMinFrames (about 2 s) of playing together.
+// A stem that plays only along with one it resembles, and adds little on its
+// own, is reported as part of that stem's part (Suno splits one keyboard part
+// over Keyboard and Synth: resemblance 0.77, all of Keyboard's playing time).
+constexpr int kValueBands = 48;
+constexpr double kValueLowHz = 40.0;
+constexpr double kValueHighHz = 10000.0;
+constexpr double kValueSongRangeDb = 40.0;
+constexpr double kResembleLowHz = 60.0;
+constexpr double kResembleHighHz = 5000.0;
+constexpr std::size_t kResembleMinFrames = 24;
+constexpr double kResembleMinOverlap = 0.5; // of its playing time, the other plays too
+constexpr double kResembleNote = 0.80;      // named in the junk advice from here
+constexpr double kPartOfResemblance = 0.75;
+constexpr double kPartOfOverlap = 0.95;
+constexpr double kPartOfMaxValueDb = 1.0;
+constexpr double kValueFloor = 1e-10;       // power added to both sides of the ratio
 constexpr double kMonoGainDb = 1.0;
 
 std::string format(const char* pattern, ...)
@@ -161,6 +181,8 @@ struct TrackState {
     std::vector<double> binPower;               // accumulated |X|^2 per bin
     std::vector<std::complex<float>> spectrum;  // current frame
     bool frameHasSignal = false;
+    std::vector<float> valueFrames;             // per frame: song change without the stem, dB
+    std::vector<float> levelFrames;             // per frame: the stem's level 40 Hz-10 kHz, dB
 
     // Resonances.
     ResonanceSuppressor resonance;
@@ -490,6 +512,26 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
     }
     std::vector<double> cross(n * (n - 1) / 2 * 3, 0.0);
 
+    // Song value: band of each FFT bin (-1 outside 40 Hz-10 kHz), the song's
+    // spectrum per frame (the sum of the stems'), and per pair the cosine of
+    // the magnitude spectra per frame (NaN where one is silent).
+    std::vector<int> valueBand(kBlock / 2 + 1, -1);
+    int valueTop = 1;
+    for (int k = 1; k <= kBlock / 2; ++k) {
+        const double hz = k * rate / kBlock;
+        if (hz >= kValueLowHz && hz < kValueHighHz) {
+            valueBand[static_cast<std::size_t>(k)] = std::min(
+                kValueBands - 1, static_cast<int>(kValueBands * std::log(hz / kValueLowHz) / std::log(kValueHighHz / kValueLowHz)));
+            valueTop = k + 1;
+        }
+    }
+    const int resembleLow = std::clamp(static_cast<int>(std::ceil(kResembleLowHz * kBlock / rate)), 1, kBlock / 2);
+    const int resembleHigh = std::clamp(static_cast<int>(std::ceil(kResembleHighHz * kBlock / rate)), resembleLow + 1, kBlock / 2 + 1);
+    std::vector<std::complex<float>> songSpectrum(static_cast<std::size_t>(valueTop));
+    std::array<double, kValueBands> songBands{};
+    std::vector<float> songFrames;
+    std::vector<std::vector<float>> pairCosine(n * (n - 1) / 2);
+
     StemReport report;
     report.sampleRate = rate;
     report.frames = total;
@@ -571,13 +613,28 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
 
     // Cross-spectra: the in-phase part of what two stems share, per band.
     // Task a handles the pairs (a, b > a); each pair writes only its own slots.
+    // Then stem a's song value for this frame.
     const std::function<void(std::size_t)> compare = [&](std::size_t a) {
         for (std::size_t b = a + 1; b < n; ++b) {
-            if (!tracks[a].frameHasSignal || !tracks[b].frameHasSignal)
-                continue;
             const std::size_t p = a * n - a * (a + 1) / 2 + (b - a - 1);
+            if (!tracks[a].frameHasSignal || !tracks[b].frameHasSignal) {
+                pairCosine[p].push_back(std::numeric_limits<float>::quiet_NaN());
+                continue;
+            }
             const auto& xa = tracks[a].spectrum;
             const auto& xb = tracks[b].spectrum;
+            {
+                double both = 0.0, powerA = 0.0, powerB = 0.0;
+                for (int k = resembleLow; k < resembleHigh; ++k) {
+                    const double ma = std::abs(xa[static_cast<std::size_t>(k)]);
+                    const double mb = std::abs(xb[static_cast<std::size_t>(k)]);
+                    both += ma * mb;
+                    powerA += ma * ma;
+                    powerB += mb * mb;
+                }
+                pairCosine[p].push_back(powerA > 0.0 && powerB > 0.0 ? static_cast<float>(both / std::sqrt(powerA * powerB))
+                                                                     : std::numeric_limits<float>::quiet_NaN());
+            }
             for (std::size_t band = 0; band < 3; ++band) {
                 float sum = 0.0f;
                 for (int k = pairBins[band].first; k < pairBins[band].second; ++k) {
@@ -588,6 +645,30 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
                 cross[p * 3 + band] += sum;
             }
         }
+
+        TrackState& t = tracks[a];
+        if (!t.frameHasSignal) {
+            t.valueFrames.push_back(0.0f);
+            t.levelFrames.push_back(kDigitalSilence);
+            return;
+        }
+        std::array<double, kValueBands> rest{}, own{};
+        for (int k = 1; k < valueTop; ++k) {
+            const int band = valueBand[static_cast<std::size_t>(k)];
+            if (band < 0)
+                continue;
+            const auto& x = t.spectrum[static_cast<std::size_t>(k)];
+            rest[static_cast<std::size_t>(band)] += std::norm(songSpectrum[static_cast<std::size_t>(k)] - x);
+            own[static_cast<std::size_t>(band)] += std::norm(x);
+        }
+        double squares = 0.0, level = 0.0;
+        for (std::size_t band = 0; band < kValueBands; ++band) {
+            const double d = 10.0 * std::log10((songBands[band] + kValueFloor) / (rest[band] + kValueFloor));
+            squares += d * d;
+            level += own[band];
+        }
+        t.valueFrames.push_back(static_cast<float>(std::sqrt(squares / kValueBands)));
+        t.levelFrames.push_back(level > 0.0 ? static_cast<float>(toDb(level)) : kDigitalSilence);
     };
 
     for (std::int64_t done = 0; done < total;) {
@@ -595,6 +676,21 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
             return makeError(ErrorCode::Cancelled, "stem analysis cancelled");
         count = static_cast<int>(std::min<std::int64_t>(kBlock, total - done));
         workers.run(n + 1, measure);
+        std::fill(songSpectrum.begin(), songSpectrum.end(), std::complex<float>{});
+        for (const TrackState& t : tracks)
+            if (t.frameHasSignal)
+                for (int k = 1; k < valueTop; ++k)
+                    songSpectrum[static_cast<std::size_t>(k)] += t.spectrum[static_cast<std::size_t>(k)];
+        songBands.fill(0.0);
+        for (int k = 1; k < valueTop; ++k)
+            if (const int band = valueBand[static_cast<std::size_t>(k)]; band >= 0)
+                songBands[static_cast<std::size_t>(band)] += std::norm(songSpectrum[static_cast<std::size_t>(k)]);
+        {
+            double level = 0.0;
+            for (double b : songBands)
+                level += b;
+            songFrames.push_back(level > 0.0 ? static_cast<float>(toDb(level)) : kDigitalSilence);
+        }
         workers.run(n, compare);
 
         done += count;
@@ -726,6 +822,60 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
     for (std::size_t i = 0; i < n; ++i)
         report.tracks[i].lowSideShare = lowSideSum > 0.0 ? tracks[i].lowSideEnergy / lowSideSum : 0.0;
 
+    // ---- song value and resemblance ---------------------------------------------
+    {
+        const float songTop = songFrames.empty() ? kDigitalSilence : *std::max_element(songFrames.begin(), songFrames.end());
+        std::vector<std::vector<char>> playing(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& level = tracks[i].levelFrames;
+            const float top = level.empty() ? kDigitalSilence : *std::max_element(level.begin(), level.end());
+            playing[i].assign(level.size(), 0);
+            if (top <= kDigitalSilence)
+                continue;
+            double sum = 0.0;
+            std::size_t counted = 0, plays = 0;
+            for (std::size_t f = 0; f < level.size(); ++f) {
+                if (level[f] <= kDigitalSilence || level[f] < top - kPlayingRangeDb)
+                    continue;
+                playing[i][f] = 1;
+                ++plays;
+                if (f < songFrames.size() && songFrames[f] >= songTop - kValueSongRangeDb) {
+                    sum += tracks[i].valueFrames[f];
+                    ++counted;
+                }
+            }
+            TrackStemReport& r = report.tracks[i];
+            r.playingFraction = static_cast<double>(plays) / static_cast<double>(std::max<std::size_t>(1, level.size()));
+            if (counted > 0)
+                r.songValueDb = sum / static_cast<double>(counted);
+        }
+        for (std::size_t a = 0; a < n; ++a) {
+            const auto plays = static_cast<std::size_t>(std::count(playing[a].begin(), playing[a].end(), 1));
+            if (plays == 0)
+                continue;
+            TrackStemReport& r = report.tracks[a];
+            for (std::size_t b = 0; b < n; ++b) {
+                if (b == a)
+                    continue;
+                const std::size_t lo = std::min(a, b), hi = std::max(a, b);
+                const auto& cosine = pairCosine[lo * n - lo * (lo + 1) / 2 + (hi - lo - 1)];
+                std::vector<float> together;
+                for (std::size_t f = 0; f < cosine.size() && f < playing[a].size() && f < playing[b].size(); ++f)
+                    if (playing[a][f] && playing[b][f] && !std::isnan(cosine[f]))
+                        together.push_back(cosine[f]);
+                if (together.size() < kResembleMinFrames
+                    || static_cast<double>(together.size()) < kResembleMinOverlap * static_cast<double>(plays))
+                    continue;
+                const double median = percentile(together, 0.5);
+                if (!r.resembles || median > r.resemblance) {
+                    r.resembles = b;
+                    r.resemblance = median;
+                    r.resemblanceOverlap = static_cast<double>(together.size()) / static_cast<double>(plays);
+                }
+            }
+        }
+    }
+
     // ---- pairs ------------------------------------------------------------------
     std::size_t p = 0;
     for (std::size_t a = 0; a < n; ++a)
@@ -795,6 +945,11 @@ std::vector<StemAdvice> adviseStems(const StemReport& report)
         if (!tracks[i].silent && (!loudest || tracks[i].loudness.integratedLufs > tracks[*loudest].loudness.integratedLufs))
             loudest = i;
 
+    // Junk: stems the song hardly changes without. They get no clean-up advice.
+    std::vector<bool> junk(tracks.size(), false);
+    for (std::size_t i = 0; i < tracks.size(); ++i)
+        junk[i] = !tracks[i].silent && tracks[i].songValueDb && *tracks[i].songValueDb < kJunkValueDb;
+
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         const TrackStemReport& t = tracks[i];
         if (t.silent || t.loudness.integratedLufs <= -70.0) {
@@ -802,6 +957,27 @@ std::vector<StemAdvice> adviseStems(const StemReport& report)
                 format("%s is silent or nearly silent. It can be removed.", name(i)));
             continue;
         }
+        if (junk[i]) {
+            std::string like;
+            if (t.resembles && t.resemblance >= kResembleNote)
+                like = format(" What it plays sounds mostly like %s (similarity %.2f): probably %s leaking in.",
+                              name(*t.resembles), t.resemblance, name(*t.resembles));
+            add(t.muted ? AdviceSeverity::Info : AdviceSeverity::Suggestion, "junk", i,
+                t.resembles && t.resemblance >= kResembleNote ? t.resembles : std::nullopt,
+                format("%s adds almost nothing to the song: where it plays (%.0f%% of the song), the song changes by only "
+                       "%.2f dB without it.%s %s",
+                       name(i), t.playingFraction * 100.0, *t.songValueDb, like.c_str(),
+                       t.muted ? "It is muted." : "Mute it."));
+            advice.back().mute = !t.muted;
+            continue;
+        }
+        if (t.songValueDb && *t.songValueDb < kPartOfMaxValueDb && t.resembles && t.resemblance >= kPartOfResemblance
+            && t.resemblanceOverlap >= kPartOfOverlap)
+            add(AdviceSeverity::Info, "part-of", i, t.resembles,
+                format("%s plays only together with %s and sounds much like it (similarity %.2f): they are probably one "
+                       "part split over two stems. On its own it changes the song by %.2f dB where it plays; keep both, or "
+                       "mute it and listen whether %s alone is enough.",
+                       name(i), name(*t.resembles), t.resemblance, *t.songValueDb, name(*t.resembles)));
 
         if (loudest && *loudest != i) {
             const double below = tracks[*loudest].loudness.integratedLufs - t.loudness.integratedLufs;
@@ -990,7 +1166,7 @@ std::vector<StemAdvice> adviseStems(const StemReport& report)
     const auto sharesLowEnd = [&](const StemPairReport& pr) {
         const TrackStemReport& a = tracks[pr.a];
         const TrackStemReport& b = tracks[pr.b];
-        return !a.silent && !b.silent && !lowEndRemoved(pr.a) && !lowEndRemoved(pr.b) && pr.correlation[static_cast<std::size_t>(PairBand::Low)] >= kLowEndCorrelation
+        return !a.silent && !b.silent && !junk[pr.a] && !junk[pr.b] && !lowEndRemoved(pr.a) && !lowEndRemoved(pr.b) && pr.correlation[static_cast<std::size_t>(PairBand::Low)] >= kLowEndCorrelation
                && a.lowEndShare >= kLowEndMinShare && b.lowEndShare >= kLowEndMinShare;
     };
     for (const StemPairReport& pr : report.pairs)
@@ -1040,7 +1216,7 @@ std::vector<StemAdvice> adviseStems(const StemReport& report)
     }
 
     for (const StemPairReport& pr : report.pairs) {
-        if (tracks[pr.a].silent || tracks[pr.b].silent)
+        if (tracks[pr.a].silent || tracks[pr.b].silent || junk[pr.a] || junk[pr.b])
             continue;
         // Stems already reported as one doubled part need no bleed note.
         if (inLowEndGroup[pr.a] && root(pr.a) == root(pr.b))
@@ -1060,7 +1236,7 @@ std::vector<StemAdvice> adviseStems(const StemReport& report)
     // line up in phase.
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         const TrackStemReport& t = tracks[i];
-        if (t.silent || t.lowEndShare < kExtraLowEndShare || t.levelShare >= kExtraLowEndMaxLevel || lowEndRemoved(i))
+        if (t.silent || junk[i] || t.lowEndShare < kExtraLowEndShare || t.levelShare >= kExtraLowEndMaxLevel || lowEndRemoved(i))
             continue;
         const bool covered = inLowEndGroup[i];
         std::optional<std::size_t> owner;
@@ -1088,6 +1264,30 @@ std::vector<CleanupFix> allCleanupFixes(const StemReport& report)
     for (const StemAdvice& a : report.advice)
         fixes.insert(fixes.end(), a.fixes.begin(), a.fixes.end());
     return fixes;
+}
+
+std::vector<std::size_t> junkTracks(const StemReport& report)
+{
+    std::vector<std::size_t> out;
+    for (const StemAdvice& a : report.advice)
+        if (a.mute && a.track && std::find(out.begin(), out.end(), *a.track) == out.end())
+            out.push_back(*a.track);
+    return out;
+}
+
+std::size_t muteTracks(ProjectModel& model, const StemReport& report, const std::vector<std::size_t>& tracks)
+{
+    std::size_t changed = 0;
+    for (std::size_t i : tracks) {
+        if (i >= report.tracks.size())
+            continue;
+        Track* track = model.findTrack(report.tracks[i].track);
+        if (track != nullptr && !track->muted) {
+            track->muted = true;
+            ++changed;
+        }
+    }
+    return changed;
 }
 
 std::size_t applyCleanupFixes(ProjectModel& model, const StemReport& report, const std::vector<CleanupFix>& fixes)
@@ -1196,7 +1396,12 @@ nlohmann::json toJson(const StemReport& report)
                           {"bandShare", bands},
                           {"lowEndShare", t.lowEndShare},
                           {"centroidHz", t.centroidHz},
-                          {"cleanup", cleanupToJson(t.cleanup)}});
+                          {"cleanup", cleanupToJson(t.cleanup)},
+                          {"songValueDb", t.songValueDb ? json(*t.songValueDb) : json(nullptr)},
+                          {"playingFraction", t.playingFraction},
+                          {"resembles", t.resembles ? json(*t.resembles) : json(nullptr)},
+                          {"resemblance", t.resemblance},
+                          {"resemblanceOverlap", t.resemblanceOverlap}});
     }
     json pairs = json::array();
     for (const StemPairReport& p : report.pairs)
@@ -1213,6 +1418,8 @@ nlohmann::json toJson(const StemReport& report)
             item["track"] = *a.track;
         if (a.otherTrack)
             item["otherTrack"] = *a.otherTrack;
+        if (a.mute)
+            item["mute"] = true;
         if (!a.fixes.empty()) {
             json fixes = json::array();
             for (const CleanupFix& f : a.fixes) {

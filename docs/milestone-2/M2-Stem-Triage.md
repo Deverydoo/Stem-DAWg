@@ -42,6 +42,13 @@ Loudness is `-0.691 + 10 log10(sum of the channels' mean squares)`, with channel
   - Full-scale samples in the source media.
   - Hann-windowed FFT power, giving six bands, the share below 120 Hz and the spectral centroid.
 - **Noise floor:** the 10th percentile of the non-silent RMS frames, reported only when it lies below -40 dBFS and the 95th percentile rises at least 20 dB above it. A stem that never rests has no measurable bed. A stem is *active* where its frames exceed `max(floor + 10 dB, -70 dBFS)`, or -60 dBFS when no floor was found.
+- **Song value (junk stems):** how much the song changes without the stem, counted only where the stem plays. Each block, the song's spectrum is the sum of the stems' spectra (mid, after fader and pan, mute ignored). For every stem, the song without it is that sum minus the stem. Per block, the change is the RMS over 48 log bands from 40 Hz to 10 kHz of `10 log10(song / song without it)`. `songValueDb` is the mean over the blocks where the stem is within 30 dB of its loudest block and the song within 40 dB of its loudest. The report also records which stem each one sounds most like (`resembles`): the median cosine of their magnitude spectra from 60 Hz to 5 kHz where both play, counting only stems that play along for at least half of its playing time.
+  - **Calibration:** 35 Suno stem sets (378 stems).
+    - Medians: Drums 5.2 dB, Bass 4.0, Guitar 3.7, Lead Vocals 3.2, Synth 1.6, Backing Vocals 1.6, Keyboard 0.9, Other 0.8, Percussion 0.33, Woodwinds 0.27, Brass 0.26, Strings 0.23.
+    - Woodwinds, Strings and Brass play under 10 % of the song, and what plays is mostly the lead vocal or guitar leaking in (cosine about 0.90).
+    - Percussion changes no band by more than 0.8 dB, even counting up to 16 kHz, so the band average hides no shaker parts.
+    - Under `kJunkValueDb` = 0.4 dB, 82 stems qualify: Percussion 25/34, Woodwinds 21/29, Brass 14/20, Strings 13/18, plus near-empty Lead Vocals stems in three instrumentals, Backing Vocals that sing 2–5 % of two songs, 3 Keyboard and 1 Synth. A real Strings part (2.2 dB) stays.
+    - Removing a stem and turning up its two most similar stems to make up for it (fitted per band every 5 s) recovers only about a third of the change for Backing Vocals and Keyboard: they resemble the lead or Synth but carry sound of their own.
 - **Between stems:** the cross-spectrum `Re(Xa · conj(Xb))`, accumulated per band (below 120 Hz, 120 Hz–4 kHz, above 4 kHz, full range) and normalised by both stems' band power. This is the zero-lag correlation of the band-limited signals. It measures what two stems share *in phase*, which is exactly what separation bleed and doubled parts look like.
 
 ### 2.1 Advice rules
@@ -54,6 +61,8 @@ Thresholds are named constants at the top of `StemReport.cpp`. They were checked
 | `mix-ceiling` | suggestion | mix true peak between -1 and 0 dBTP |
 | `mix-loudness` | info | always, with integrated loudness and LRA |
 | `silent` | suggestion | the stem has no signal (integrated ≤ -70 LUFS) |
+| `junk` | suggestion (info once muted) | song value below 0.4 dB; carries a mute action (`mute`); names the stem it leaks from when they sound alike (cosine ≥ 0.80); a junk stem gets no other stem or pair advice |
+| `part-of` | info | song value below 1 dB, plays only together with a stem it sounds like (cosine ≥ 0.75, ≥ 95 % of its playing time): one part split over two stems (Keyboard and Synth in 9 of 35 songs) |
 | `residue` | suggestion | ≥ 15 LU below the loudest stem and full-range correlation ≥ 0.30 with another stem |
 | `quiet` | info | ≥ 15 LU below the loudest stem without such a twin |
 | `other-stem` | suggestion | a stem named "Other" (whole word) contributing < 10 % (Suno's catch-all stem) |
@@ -71,7 +80,7 @@ Stems are measured **after their clean-up chains**, so a problem a chain already
 
 ### 2.2 Where it shows up
 
-- **Desktop app:** the *Stem Report* panel (bottom dock) runs on its own once imported or opened stems are loaded. Fader, pan, mute and master changes mark it *out of date* until **Analyze** (or Ctrl+R) runs it again. The report is also written to `Analysis/stem-report.json` in the project folder (format `stem-dawg-stem-report`, version 1).
+- **Desktop app:** the *Stem Report* panel (bottom dock) runs on its own once imported or opened stems are loaded. Its *Value* column shows each stem's song value, orange under 0.4 dB. **Mute Junk Stems** (also in the Clean-up menu) mutes every junk stem in one undo step, and *Mute Stem* on a junk advice item mutes that one stem. The stems stay in the project; removing them is for later. Fader, pan, mute and master changes mark it *out of date* until **Analyze** (or Ctrl+R) runs it again. The report is also written to `Analysis/stem-report.json` in the project folder (format `stem-dawg-stem-report`, version 1).
 - **Command line:** `stem-report <folder | files…> [--json] [--apply-fixes]` (`tools/stem-report`) prints the same report. `--apply-fixes` applies every fix and reports the stems again, after their chains.
 
 ## 3. Clean-up chain (`dsp/CleanupChain`)
@@ -102,3 +111,4 @@ Every track has a non-destructive chain, applied live before the fader and saved
 - `daw_engine_tests` `[cleanup]`: a transparent chain plays bit-identical to the dry clip; engine output equals the chain run offline for block sizes 1 to 4096 (including blocks larger than the engine's maximum); after a seek; across a mid-play settings change (filter memory kept); mono media; slots following 12 reordered tracks that switch chains on and off, go silent and seek, with no heap use.
 - `daw_project_tests` / `daw_integration_tests` `[cleanup]`: save and load, defaults for older files, clamping of hand-edited values; snapshot mapping and both bypasses; fixes on the noise-bed and shared-low-end advice, applying them, and a second analysis in which both problems are gone and the bass's loudness and activity are unchanged.
 - `daw_integration_tests` `[stems]`: a synthetic stem set with known problems; every rule above is triggered and checked. The set has a bass with a -50.8 dBFS noise bed, percussion doubling the bass's low end, a mono synth, a residue copy of the synth 31 dB down, an empty stem and a clipping mix. The tests also check that mute, fader and master affect the right numbers, refusal of empty projects, and cancellation.
+- `daw_integration_tests` `[junk]`: a leak (the synth again, 34 dB down, for 3 s) is junk and named as the synth's leak. A quiet part of its own (2.5 kHz, half the time) is not junk. Junk stems get no other advice. `junkTracks` and `muteTracks` mute it once, and the next analysis reports it as muted, with the same song value. The rules: a split part gets `part-of`, but not when it plays on its own, adds 1.5 dB or is too unlike; below 0.4 dB it becomes junk without a named leak.
