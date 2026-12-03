@@ -738,6 +738,113 @@ void ProjectController::cleanUpKeptStems()
     Q_EMIT statusMessage(tr("Muted %1 junk stem(s), clean-up set on %2 track(s).").arg(done.muted).arg(done.fixed));
 }
 
+void ProjectController::cutSelection(const std::vector<daw::TrackId>& tracks, daw::FrameRange range, bool keepOnly)
+{
+    if (isRenderRunning()) {
+        Q_EMIT statusMessage(tr("Wait for the render that is running to finish."));
+        return;
+    }
+    const auto fade = static_cast<std::int64_t>(std::lround(model_.sampleRate * daw::kCutFadeSeconds));
+    std::size_t cut = 0;
+    const bool changed = applyEdit(keepOnly ? tr("Keep Only Selection") : tr("Cut"), {}, [&](daw::ProjectModel& model) {
+        cut = keepOnly ? daw::keepOnlyRange(model, tracks, range.start, range.end, fade)
+                       : daw::cutRange(model, tracks, range.start, range.end, fade);
+        return cut > 0;
+    });
+    if (!changed) {
+        Q_EMIT statusMessage(keepOnly ? tr("Nothing plays outside the selection on those tracks.")
+                                      : tr("Nothing plays in the selection on those tracks."));
+        return;
+    }
+    Q_EMIT projectChanged();
+    Q_EMIT statusMessage(keepOnly ? tr("Kept only the selection on %n track(s). Ctrl+Z undoes it.", nullptr, static_cast<int>(tracks.size()))
+                                  : tr("Cut the selection out of %n track(s); the rest stays in place. Ctrl+Z undoes it.", nullptr,
+                                       static_cast<int>(tracks.size())));
+}
+
+void ProjectController::splitClips(const std::vector<daw::TrackId>& tracks, std::int64_t frame)
+{
+    if (isRenderRunning()) {
+        Q_EMIT statusMessage(tr("Wait for the render that is running to finish."));
+        return;
+    }
+    std::size_t split = 0;
+    if (!applyEdit(tr("Razor Cut"), {}, [&](daw::ProjectModel& model) {
+            split = daw::splitClips(model, tracks, frame);
+            return split > 0;
+        })) {
+        Q_EMIT statusMessage(tr("No clip plays across that point."));
+        return;
+    }
+    Q_EMIT projectChanged();
+    Q_EMIT statusMessage(tr("Cut %n clip(s). Click a piece to select it, Delete removes it; the rest stays in place.", nullptr,
+                            static_cast<int>(split)));
+}
+
+void ProjectController::deleteClips(const std::vector<daw::ClipId>& clips)
+{
+    if (isRenderRunning()) {
+        Q_EMIT statusMessage(tr("Wait for the render that is running to finish."));
+        return;
+    }
+    const auto fade = static_cast<std::int64_t>(std::lround(model_.sampleRate * daw::kCutFadeSeconds));
+    std::size_t deleted = 0;
+    if (!applyEdit(tr("Delete Clips"), {}, [&](daw::ProjectModel& model) {
+            deleted = daw::deleteClips(model, clips, fade);
+            return deleted > 0;
+        }))
+        return;
+    Q_EMIT projectChanged();
+    Q_EMIT statusMessage(tr("Deleted %n clip(s); everything else stays where it was. Ctrl+Z brings them back.", nullptr,
+                            static_cast<int>(deleted)));
+}
+
+void ProjectController::removeJunkStems()
+{
+    if (!stemReport_) {
+        Q_EMIT statusMessage(tr("Run the stem report first (Ctrl+R)"));
+        return;
+    }
+    if (isRenderRunning()) {
+        Q_EMIT statusMessage(tr("Wait for the render that is running to finish."));
+        return;
+    }
+    std::vector<std::size_t> muted;
+    int playing = 0;
+    for (std::size_t i : daw::junkStems(*stemReport_)) {
+        const daw::Track* track = model_.findTrack(stemReport_->tracks[i].track);
+        if (track == nullptr)
+            continue;
+        if (track->muted)
+            muted.push_back(i);
+        else
+            ++playing;
+    }
+    if (muted.empty()) {
+        Q_EMIT statusMessage(playing > 0 ? tr("Mute the junk stems first (Mute Junk Stems): only muted junk stems are removed, "
+                                              "so one you unmuted to keep stays.")
+                                         : tr("There are no junk stems left to remove."));
+        return;
+    }
+    std::size_t removed = 0;
+    if (!applyEdit(tr("Remove Junk Stems"), {}, [&](daw::ProjectModel& model) {
+            removed = daw::removeTracks(model, *stemReport_, muted);
+            return removed > 0;
+        }))
+        return;
+    reloadAnalysisMarkers();
+    Q_EMIT projectChanged();
+    Q_EMIT mediaChanged();
+    Q_EMIT mixerChanged();
+    QString message = tr("Removed %n junk stem(s). Ctrl+Z brings them back.", nullptr, static_cast<int>(removed));
+    if (playing > 0)
+        message += QLatin1Char(' ')
+                   + tr("%n junk stem(s) still playing stayed: mute them to remove them too.", nullptr, playing);
+    Q_EMIT statusMessage(message);
+    stemReportWanted_ = true; // the report still lists the removed stems
+    maybeRunStemReport();
+}
+
 void ProjectController::setCleanupBypassed(bool bypassed)
 {
     if (cleanupBypassed_ == bypassed)

@@ -207,6 +207,14 @@ std::vector<std::size_t> junkTracks(const StemReport& report);
 /// ids). Returns the number of tracks that were not muted before.
 std::size_t muteTracks(ProjectModel& model, const StemReport& report, const std::vector<std::size_t>& tracks);
 
+/// Every track the advice calls junk, muted or not, in advice order.
+std::vector<std::size_t> junkStems(const StemReport& report);
+
+/// Removes report tracks from the model (matched by the report's track ids;
+/// removeTrack, so media no clip plays any more leaves the model but its files
+/// stay on disk for undo). Returns the number of tracks removed.
+std::size_t removeTracks(ProjectModel& model, const StemReport& report, const std::vector<std::size_t>& tracks);
+
 struct KeptStemCleanup {
     std::size_t muted = 0; // junk stems muted now
     std::size_t fixed = 0; // tracks whose chain changed

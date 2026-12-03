@@ -34,6 +34,21 @@ The playhead is not undoable: it is transport state. The *Bypass Clean-up* switc
 - **Rename:** double-click a track name, or right-click the header and choose *Rename Track…*. Clips named after the track follow the new name (`renameTrack`).
 - **Delete:** right-click the header and choose *Delete Track*. Media that no other clip uses leaves the project, together with its analysis records (`removeTrack`). The files stay on disk, so undo can bring the track back. The status bar says so.
 
+## 2a. Cutting sections out of stems (`splitClips`, `deleteClips`, `cutRange`, `keepOnlyRange`)
+
+A stem that is mostly noise can still hold a good part. Cutting keeps that part where it is in the song, the way a video editor (Premiere, Loki Studio) cuts clips, but **never ripples**: nothing moves to close a gap.
+
+- **Tools** (Edit menu): **Selection** (V) and **Razor** (C).
+  - Razor: click a clip to cut it there (a dashed line shows where; Shift cuts every track). Cuts snap to the tracked beats like selections; Alt cuts freely. The two pieces play exactly what the clip played, with no fades, so a cut alone is inaudible.
+  - **Ctrl+K** cuts the selected clips' tracks at the playhead (or the tracks of the time selection); **Ctrl+Shift+K** cuts every track. (Clean Up Kept Stems moved to Ctrl+Alt+K.)
+  - Selection: click a clip to select it (Ctrl+click adds or takes away; Esc deselects). A click on the ruler, or on an empty part of a lane, seeks.
+- **Delete** removes the selected clips and leaves the gap; every other clip stays exactly where it is. A clip that played right up to a deleted one fades out into the gap (and one right after it fades in).
+- **Time selection:** dragging still selects a stretch of time on the lanes it goes over. With no clip selected, Delete cuts that stretch out of those tracks; **Keep Only Selection** (Ctrl+Delete) removes everything outside it. A clip the cut splits becomes two clips on the same media, the second exactly where it was.
+- **Non-destructive and undoable:** every edit is one undo step; the media is never changed.
+- Clip edges show as hairlines between pieces, selected clips are outlined, and fades are drawn as ramps.
+- **No clicks:** the audio fades out into the cut and back in after it over 5 ms (`kCutFadeSeconds`). Clips carry linear fades (`fadeIn`, `fadeOut`, saved in the project only when set), applied by the engine with and without a clean-up chain.
+- **The tools follow:** the stem report, bleed suppression and renders hear the cut as silence.
+
 ## 3. Declick (`AudioEngine`, `EngineConfig::declick`)
 
 Stopping playback mid-waveform drops the output to zero in one sample, and seeking jumps between two unrelated waveforms. Both are audible clicks. With `declick` on, which the live device always turns on:
@@ -65,7 +80,11 @@ Smaller files are byte-for-byte unchanged. `WavContainer::Rf64` forces the forma
   - the playhead and analyses kept across an undone delete;
   - the history limit;
   - rename (trimming, clips following, refusals);
-  - delete (shared media kept until its last clip goes).
+  - delete (shared media kept until its last clip goes);
+  - the razor (`[cut]`): splits play exactly what the clip played, with no fades and nothing split at its edges; deleting a piece leaves the gap and fades only its neighbours; several tracks at once;
+  - cuts (`[cut]`): a split keeps both parts in place with fades at the cut, edges trim, a covered clip goes, a piece shorter than the fade takes all of it, keep-only on several tracks.
+- `daw_engine_tests` `[cut]`: clip fades sample-exact for three block sizes, with and without a clean-up chain.
+- `daw_project_tests`: clip fades round-trip; fades longer than the clip or negative are refused.
 - `daw_engine_tests` `[declick]`:
   - fade-in on play, fade-out on stop with no step larger than one ramp increment;
   - the stop position kept;

@@ -354,6 +354,7 @@ TEST_CASE("Stem report finds junk stems by their song value and mutes them", "[s
     CHECK(muted->severity == AdviceSeverity::Info);
     CHECK_FALSE(muted->mute);
     CHECK(junkTracks(*again).empty());
+    CHECK(junkStems(*again) == std::vector<std::size_t>{woodwinds}); // still junk, muted or not
     CHECK(*again->tracks[woodwinds].songValueDb == Approx(*w.songValueDb).margin(1e-6)); // mute does not change the value
 }
 
@@ -397,6 +398,16 @@ TEST_CASE("Clean Up Kept Stems mutes the junk and fixes only the stems still pla
     const auto again = cleanUpKeptStems(f.model, report);
     CHECK(again.muted == 0);
     CHECK(again.fixed == 0);
+
+    // Removing the junk: the track and its media leave the model; once gone, nothing more to remove.
+    CHECK(junkStems(report) == std::vector<std::size_t>{junk});
+    const MediaId junkMedia = f.model.tracks[junk].clips.front().media;
+    const TrackId keptId = f.model.tracks[kept].id;
+    CHECK(removeTracks(f.model, report, junkStems(report)) == 1);
+    REQUIRE(f.model.tracks.size() == 2);
+    CHECK(f.model.findTrack(keptId) != nullptr);
+    CHECK(f.model.findMedia(junkMedia) == nullptr);
+    CHECK(removeTracks(f.model, report, junkStems(report)) == 0);
 }
 
 TEST_CASE("Advice rules: a stem that is part of another stem's part", "[session][stems][junk]")

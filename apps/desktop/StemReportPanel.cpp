@@ -210,15 +210,20 @@ StemReportPanel::StemReportPanel(QWidget* parent) : QWidget(parent)
             Q_EMIT muteRequested(junk_);
     });
     cleanKept_ = new QPushButton(tr("Clean Up Kept Stems"), this);
-    cleanKept_->setToolTip(helpTip(tr("Clean up kept stems (Ctrl+Shift+K)"),
+    cleanKept_->setToolTip(helpTip(tr("Clean up kept stems (Ctrl+Alt+K)"),
                                    tr("Does the whole clean-up in one go: mutes the junk stems, sets up every fix the report\n"
                                       "suggests on the stems still playing, then renders bleed suppression (medium) for them.\n"
                                       "Two undo steps: the bleed render, then the mutes and fixes.")));
     connect(cleanKept_, &QPushButton::clicked, this, &StemReportPanel::cleanUpKeptRequested);
+    removeJunk_ = new QPushButton(tr("Remove Junk Stems"), this);
+    removeJunk_->setToolTip(helpTip(tr("Remove junk stems"), tr("Removes the junk stems that are muted from the project. A junk stem you\n"
+                                                                  "unmuted to keep stays. Ctrl+Z brings them back; the files stay on disk.")));
+    connect(removeJunk_, &QPushButton::clicked, this, &StemReportPanel::removeJunkRequested);
     auto* adviceButtons = new QHBoxLayout;
     adviceButtons->setContentsMargins(0, 0, 0, 0);
     adviceButtons->addWidget(cleanKept_);
     adviceButtons->addWidget(muteJunk_);
+    adviceButtons->addWidget(removeJunk_);
     adviceButtons->addStretch(1);
     adviceButtons->addWidget(applyFix_);
     adviceButtons->addWidget(applyAll_);
@@ -253,6 +258,7 @@ void StemReportPanel::setReport(const daw::StemReport* report, const std::vector
         adviceFixes_.clear();
         adviceMutes_.clear();
         junk_.clear();
+        junkStems_ = 0;
     } else {
         const auto& m = report->mix;
         const bool clips = m.truePeakDbtp > 0.0 || report->mixOvers > 0;
@@ -291,6 +297,8 @@ void StemReportPanel::updateFixButtons()
     applyFix_->setText(selectedMutes ? tr("Mute Stem") : tr("Apply Fix"));
     muteJunk_->setEnabled(!running_ && !junk_.empty());
     cleanKept_->setEnabled(!running_ && !adviceFixes_.empty());
+    removeJunk_->setEnabled(!running_ && junkStems_ > 0);
+    removeJunk_->setText(junkStems_ == 0 ? tr("Remove Junk Stems") : tr("Remove Junk Stems (%1)").arg(junkStems_));
     muteJunk_->setText(junk_.empty() ? tr("Mute Junk Stems") : tr("Mute Junk Stems (%1)").arg(junk_.size()));
     applyAll_->setEnabled(!running_ && total > 0);
     applyAll_->setText(total > 0 ? tr("Apply All Fixes (%1)").arg(total) : tr("Apply All Fixes"));
@@ -422,6 +430,7 @@ void StemReportPanel::fillAdvice(const daw::StemReport& report)
     adviceFixes_.clear();
     adviceMutes_.clear();
     junk_ = daw::junkTracks(report);
+    junkStems_ = daw::junkStems(report).size();
     for (std::size_t i = 0; i < report.advice.size(); ++i) {
         const auto& a = report.advice[i];
         QString text = QString::fromStdString(a.message);

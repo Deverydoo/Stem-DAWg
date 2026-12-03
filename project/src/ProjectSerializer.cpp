@@ -313,6 +313,10 @@ json projectToJson(const ProjectModel& model)
                              {"sourceStart", c.sourceStart},
                              {"length", c.length},
                              {"gainDb", c.gainDb}});
+            if (c.fadeIn > 0)
+                clips.back()["fadeIn"] = c.fadeIn;
+            if (c.fadeOut > 0)
+                clips.back()["fadeOut"] = c.fadeOut;
         }
         json track = {{"id", t.id.str()},
                       {"name", t.name},
@@ -416,6 +420,8 @@ Result<ProjectModel> projectFromJson(json doc, const MigrationRegistry& migratio
                 clip.sourceStart = c.value("sourceStart", std::int64_t{0});
                 clip.length = c.at("length").get<std::int64_t>();
                 clip.gainDb = c.value("gainDb", 0.0);
+                clip.fadeIn = c.value("fadeIn", std::int64_t{0});
+                clip.fadeOut = c.value("fadeOut", std::int64_t{0});
                 track.clips.push_back(std::move(clip));
             }
             model.tracks.push_back(std::move(track));
@@ -496,6 +502,8 @@ Status validateProject(const ProjectModel& model)
                 return fail("clip '" + c.id.str() + "' references unknown media '" + c.media.str() + "'");
             if (c.timelineStart < 0 || c.sourceStart < 0 || c.length < 0)
                 return fail("clip '" + c.id.str() + "' has a negative position or length");
+            if (c.fadeIn < 0 || c.fadeOut < 0 || c.fadeIn + c.fadeOut > c.length)
+                return fail("clip '" + c.id.str() + "' has fades that do not fit it");
         }
     }
     for (const AnalysisRecord& a : model.analyses) {

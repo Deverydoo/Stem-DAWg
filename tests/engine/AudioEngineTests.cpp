@@ -125,6 +125,44 @@ TEST_CASE("Engine maps mono assets to both channels and applies gain", "[engine]
     }
 }
 
+TEST_CASE("Engine applies clip fades, with or without a clean-up chain, for any block size", "[engine][cut]")
+{
+    const int block = GENERATE(64, 480, 4096);
+    const bool clean = GENERATE(false, true);
+    AudioEngine engine;
+    prepared(engine);
+    const auto asset = makeRamp(4800, kRate, 1);
+    auto snapshot = singleClipSnapshot(asset, 100, 0, 4000);
+    snapshot->tracks[0].clips[0].fadeIn = 300;
+    snapshot->tracks[0].clips[0].fadeOut = 500;
+    if (clean) { // a transparent chain: the fades go through the chain's input path
+        snapshot->tracks[0].key = 42;
+        snapshot->tracks[0].cleanup.expander = true;
+        snapshot->tracks[0].cleanup.ratio = 1.0f;
+    }
+    engine.publishSnapshot(std::move(snapshot));
+    engine.setStopAtEnd(false);
+    engine.play();
+    const auto out = renderBlocks(engine, 4800, block);
+    for (std::int64_t i = 0; i < 4800; ++i) {
+        const std::int64_t at = i - 100;
+        float expected = 0.0f;
+        if (at >= 0 && at < 4000) {
+            float g = 1.0f;
+            if (at < 300)
+                g = (static_cast<float>(at) + 0.5f) / 300.0f;
+            if (4000 - at <= 500)
+                g = std::min(g, (static_cast<float>(4000 - at) - 0.5f) / 500.0f);
+            expected = asset->channels[0][static_cast<std::size_t>(at)] * g;
+        }
+        if (std::abs(out.left[static_cast<std::size_t>(i)] - expected) > 1e-6f)
+            FAIL("mismatch at frame " << i << ": " << out.left[static_cast<std::size_t>(i)] << " vs " << expected);
+    }
+    // The fades reach the clip's edges smoothly: the first and last samples are nearly silent.
+    CHECK(std::abs(out.left[100]) < 0.01f);
+    CHECK(std::abs(out.left[4099]) < 0.01f);
+}
+
 TEST_CASE("Engine renders silence and reports a sample-rate mismatch", "[engine]")
 {
     AudioEngine engine;

@@ -34,6 +34,8 @@ const QColor kBeatLine(0xff, 0xff, 0xff, 9);
 const QColor kDefaultTrack(0xd9, 0x8a, 0x4a);
 const QColor kSelectionFill(0x9f, 0xc4, 0xff, 38);
 const QColor kSelectionEdge(0x9f, 0xc4, 0xff, 170);
+const QColor kClipSelected(0xff, 0xff, 0xff, 200);
+const QColor kRazor(0xff, 0xd0, 0x40);
 
 QString formatTime(double seconds, double step)
 {
@@ -102,6 +104,16 @@ int WaveformView::barLabelStep() const noexcept
 void WaveformView::setLanes(std::vector<WaveformLane> lanes)
 {
     lanes_ = std::move(lanes);
+    // Keep the selected clips that still exist (an undo may bring others back).
+    std::vector<QString> kept;
+    for (const QString& id : selectedClips_)
+        for (const WaveformLane& lane : lanes_)
+            if (std::any_of(lane.clips.begin(), lane.clips.end(), [&](const WaveformClip& c) { return c.id == id; }))
+                kept.push_back(id);
+    if (kept.size() != selectedClips_.size()) {
+        selectedClips_ = std::move(kept);
+        Q_EMIT clipSelectionChanged(static_cast<int>(selectedClips_.size()));
+    }
     if (!fittedOnce_ && contentEnd() > 0) {
         zoomToFit();
         fittedOnce_ = true;
@@ -251,6 +263,7 @@ void WaveformView::paintEvent(QPaintEvent*)
     const int lanesBottom = std::min(height(), kRulerHeight + static_cast<int>(lanes_.size()) * lane - scrollY_);
     drawBarLines(painter, lanesBottom);
     drawSelection(painter, lanesBottom);
+    drawRazorHover(painter, lanesBottom);
     painter.setPen(QPen(kMarker, 1));
     for (std::int64_t marker : markers_) {
         const double x = xForFrame(static_cast<double>(marker));
@@ -376,12 +389,31 @@ void WaveformView::drawClip(QPainter& painter, const WaveformLane& lane, const W
     QColor wave = lane.audible ? base.lighter(125) : base.darker(200);
     QColor label = lane.audible ? QColor(0xf0, 0xf0, 0xf0) : QColor(0x80, 0x80, 0x80);
 
-    const QRectF clipRect(x0, laneRect.top() + 2, x1 - x0, laneRect.height() - 5);
-    painter.setPen(Qt::NoPen);
+    const bool selected = isSelected(clip.id);
+    if (selected)
+        fill = fill.lighter(150);
+    // Clips that touch (a razor cut) keep a hairline between them.
+    const bool startsInView = xForFrame(static_cast<double>(clip.timelineStart)) >= laneRect.left();
+    const bool endsInView = xForFrame(static_cast<double>(clip.timelineStart + clip.length)) <= laneRect.right();
+    const QRectF clipRect(x0 + (startsInView ? 1.0 : 0.0), laneRect.top() + 2, x1 - x0 - (startsInView ? 1.0 : 0.0) - (endsInView ? 1.0 : 0.0),
+                          laneRect.height() - 5);
+    if (clipRect.width() <= 0.0)
+        return;
+    painter.setPen(selected ? QPen(kClipSelected, 2) : QPen(Qt::NoPen));
     painter.setBrush(fill);
     painter.drawRoundedRect(clipRect, 4, 4);
     painter.setPen(label);
     painter.drawText(clipRect.adjusted(6, 2, -4, 0), Qt::AlignLeft | Qt::AlignTop, clip.name);
+    // Fades: a line from the clip's bottom corner up to full level.
+    painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 120), 1));
+    if (clip.fadeIn > 0) {
+        const double fx = xForFrame(static_cast<double>(clip.timelineStart + clip.fadeIn));
+        painter.drawLine(QPointF(xForFrame(static_cast<double>(clip.timelineStart)), clipRect.bottom()), QPointF(fx, clipRect.top() + 16.0));
+    }
+    if (clip.fadeOut > 0) {
+        const double fx = xForFrame(static_cast<double>(clip.timelineStart + clip.length - clip.fadeOut));
+        painter.drawLine(QPointF(fx, clipRect.top() + 16.0), QPointF(xForFrame(static_cast<double>(clip.timelineStart + clip.length)), clipRect.bottom()));
+    }
 
     if (!clip.peaks || clip.peaks->empty() || clip.mediaRate <= 0.0) {
         painter.drawText(clipRect, Qt::AlignCenter, tr("loading..."));
@@ -442,11 +474,106 @@ void WaveformView::drawSelection(QPainter& painter, int lanesBottom)
     const double x1 = xForFrame(static_cast<double>(selectionEnd_));
     if (x1 < 0.0 || x0 > width())
         return;
-    const double bottom = lanes_.empty() ? height() : lanesBottom;
-    painter.fillRect(QRectF(x0, kRulerHeight, x1 - x0, bottom - kRulerHeight), kSelectionFill);
+    double top = kRulerHeight, bottom = lanes_.empty() ? height() : lanesBottom;
+    if (!lanes_.empty() && selectionFirstLane_ >= 0) {
+        top = std::max<double>(kRulerHeight, kRulerHeight + selectionFirstLane_ * laneHeight() - scrollY_);
+        bottom = std::min<double>(bottom, kRulerHeight + (selectionLastLane_ + 1) * laneHeight() - scrollY_);
+    }
+    if (bottom <= top)
+        return;
+    painter.fillRect(QRectF(x0, top, x1 - x0, bottom - top), kSelectionFill);
     painter.setPen(QPen(kSelectionEdge, 1));
-    painter.drawLine(QPointF(x0, kRulerHeight), QPointF(x0, bottom));
-    painter.drawLine(QPointF(x1, kRulerHeight), QPointF(x1, bottom));
+    painter.drawLine(QPointF(x0, top), QPointF(x0, bottom));
+    painter.drawLine(QPointF(x1, top), QPointF(x1, bottom));
+}
+
+const WaveformClip* WaveformView::clipAt(int lane, std::int64_t frame) const noexcept
+{
+    if (lane < 0 || lane >= static_cast<int>(lanes_.size()))
+        return nullptr;
+    for (const WaveformClip& clip : lanes_[static_cast<std::size_t>(lane)].clips)
+        if (frame >= clip.timelineStart && frame < clip.timelineStart + clip.length)
+            return &clip;
+    return nullptr;
+}
+
+bool WaveformView::isSelected(const QString& clipId) const noexcept
+{
+    return !clipId.isEmpty() && std::find(selectedClips_.begin(), selectedClips_.end(), clipId) != selectedClips_.end();
+}
+
+void WaveformView::setClipSelection(std::vector<QString> ids)
+{
+    if (ids == selectedClips_)
+        return;
+    selectedClips_ = std::move(ids);
+    update();
+    Q_EMIT clipSelectionChanged(static_cast<int>(selectedClips_.size()));
+}
+
+void WaveformView::clearClipSelection()
+{
+    setClipSelection({});
+}
+
+void WaveformView::setTool(Tool tool)
+{
+    tool_ = tool;
+    setMouseTracking(tool == Tool::Razor);
+    setCursor(tool == Tool::Razor ? Qt::CrossCursor : Qt::ArrowCursor);
+    hoverX_ = -1.0;
+    update();
+}
+
+void WaveformView::drawRazorHover(QPainter& painter, int lanesBottom)
+{
+    if (tool_ != Tool::Razor || hoverX_ < 0.0 || hoverY_ < kRulerHeight || lanes_.empty())
+        return;
+    const double x = xForFrame(static_cast<double>(snapped(frameForX(hoverX_), Qt::NoModifier)));
+    double top = kRulerHeight, bottom = lanesBottom;
+    if (!hoverAll_) {
+        const int lane = laneAt(hoverY_);
+        top = kRulerHeight + lane * laneHeight() - scrollY_;
+        bottom = top + laneHeight();
+    }
+    painter.setPen(QPen(kRazor, 1, Qt::DashLine));
+    painter.drawLine(QPointF(x, top), QPointF(x, bottom));
+}
+
+void WaveformView::leaveEvent(QEvent* event)
+{
+    hoverX_ = -1.0;
+    update();
+    QWidget::leaveEvent(event);
+}
+
+void WaveformView::keyReleaseEvent(QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Shift && tool_ == Tool::Razor) {
+        hoverAll_ = false;
+        update();
+    }
+    QWidget::keyReleaseEvent(event);
+}
+
+int WaveformView::laneAt(double y) const noexcept
+{
+    if (lanes_.empty() || laneHeight() <= 0)
+        return -1;
+    const int lane = static_cast<int>(std::floor((y - kRulerHeight + scrollY_) / laneHeight()));
+    return std::clamp(lane, 0, static_cast<int>(lanes_.size()) - 1);
+}
+
+void WaveformView::setSelectionLanes(int a, int b)
+{
+    const int first = a < 0 || b < 0 ? -1 : std::min(a, b), last = a < 0 || b < 0 ? -1 : std::max(a, b);
+    if (first == selectionFirstLane_ && last == selectionLastLane_)
+        return;
+    selectionFirstLane_ = first;
+    selectionLastLane_ = last;
+    update();
+    if (hasSelection())
+        Q_EMIT selectionChanged(selectionStart_, selectionEnd_);
 }
 
 void WaveformView::setSelection(std::int64_t a, std::int64_t b)
@@ -486,6 +613,7 @@ void WaveformView::clearSelection()
 {
     if (!hasSelection())
         return;
+    selectionFirstLane_ = selectionLastLane_ = -1;
     setSelection(0, 0);
 }
 
@@ -504,6 +632,18 @@ void WaveformView::mousePressEvent(QMouseEvent* event)
     if (lane >= 0 && lane < static_cast<int>(lanes_.size()))
         Q_EMIT laneClicked(lane);
     const std::int64_t frame = frameForX(pos.x());
+    if (tool_ == Tool::Razor) {
+        // The razor cuts where it is clicked (snapped like a selection end).
+        const int at = laneAt(pos.y());
+        const bool all = (event->modifiers() & Qt::ShiftModifier) != 0;
+        if (all || clipAt(at, frame) != nullptr)
+            Q_EMIT razorRequested(at, snapped(frame, event->modifiers()), all);
+        drag_ = Drag::None;
+        return;
+    }
+    pressLane_ = laneAt(pos.y());
+    pressFrame_ = frame;
+    pressModifiers_ = event->modifiers();
     if (event->modifiers() & Qt::ShiftModifier) {
         // Extend: keep the selection end farther from the click (or the playhead).
         snapAnchor_ = !hasSelection();
@@ -513,10 +653,17 @@ void WaveformView::mousePressEvent(QMouseEvent* event)
             dragAnchor_ = playhead_;
         drag_ = Drag::Select;
         const auto mods = event->modifiers();
+        // The lanes grow to take in the clicked one.
+        const int clicked = laneAt(pos.y());
+        anchorLane_ = selectionFirstLane_ < 0 ? clicked
+                      : clicked >= selectionFirstLane_ ? selectionFirstLane_
+                                                       : selectionLastLane_;
+        setSelectionLanes(anchorLane_, clicked);
         setSelection(snapAnchor_ ? snapped(dragAnchor_, mods) : dragAnchor_, snapped(frame, mods));
         return;
     }
     // A click seeks (on release); a drag past a few pixels selects.
+    anchorLane_ = laneAt(pos.y());
     dragAnchor_ = frame;
     snapAnchor_ = true;
     drag_ = Drag::Pending;
@@ -524,6 +671,12 @@ void WaveformView::mousePressEvent(QMouseEvent* event)
 
 void WaveformView::mouseMoveEvent(QMouseEvent* event)
 {
+    if (tool_ == Tool::Razor) {
+        hoverX_ = event->position().x();
+        hoverY_ = event->position().y();
+        hoverAll_ = (event->modifiers() & Qt::ShiftModifier) != 0;
+        update();
+    }
     if (!(event->buttons() & Qt::LeftButton))
         return;
     const double x = event->position().x();
@@ -535,9 +688,11 @@ void WaveformView::mouseMoveEvent(QMouseEvent* event)
         if (std::abs(x - pressX_) < 4.0)
             break;
         drag_ = Drag::Select;
+        clearClipSelection(); // a drag selects time, not clips
         [[fallthrough]];
     case Drag::Select: {
         const auto mods = event->modifiers();
+        setSelectionLanes(anchorLane_, laneAt(event->position().y()));
         setSelection(snapAnchor_ ? snapped(dragAnchor_, mods) : dragAnchor_, snapped(frameForX(x), mods));
         break;
     }
@@ -552,7 +707,24 @@ void WaveformView::mouseReleaseEvent(QMouseEvent* event)
         return;
     if (drag_ == Drag::Pending) {
         clearSelection();
-        seekToX(pressX_);
+        // A click on a clip selects it (Ctrl: adds or takes away); elsewhere it
+        // deselects the clips and seeks.
+        if (const WaveformClip* clip = clipAt(pressLane_, pressFrame_); clip != nullptr && !clip->id.isEmpty()) {
+            std::vector<QString> ids;
+            if (pressModifiers_ & Qt::ControlModifier) {
+                ids = selectedClips_;
+                if (const auto it = std::find(ids.begin(), ids.end(), clip->id); it != ids.end())
+                    ids.erase(it);
+                else
+                    ids.push_back(clip->id);
+            } else {
+                ids = {clip->id};
+            }
+            setClipSelection(std::move(ids));
+        } else {
+            clearClipSelection();
+            seekToX(pressX_);
+        }
     } else if (drag_ == Drag::Select && hasSelection()) {
         playhead_ = selectionStart_; // play from the start of the selection
         update();
@@ -563,10 +735,15 @@ void WaveformView::mouseReleaseEvent(QMouseEvent* event)
 
 void WaveformView::keyPressEvent(QKeyEvent* event)
 {
-    if (event->key() == Qt::Key_Escape && hasSelection()) {
+    if (event->key() == Qt::Key_Escape && (hasSelection() || !selectedClips_.empty())) {
         clearSelection();
+        clearClipSelection();
         event->accept();
         return;
+    }
+    if (event->key() == Qt::Key_Shift && tool_ == Tool::Razor) {
+        hoverAll_ = true;
+        update();
     }
     QWidget::keyPressEvent(event);
 }

@@ -58,6 +58,10 @@ struct Clip {
     std::int64_t sourceStart = 0;   // project frames into the media
     std::int64_t length = 0;        // project frames
     double gainDb = 0.0;
+    // Linear fades inside the clip (project frames; fadeIn + fadeOut <= length).
+    // A cut leaves them at its edges, so the audio does not click there.
+    std::int64_t fadeIn = 0;
+    std::int64_t fadeOut = 0;
 
     friend bool operator==(const Clip&, const Clip&) = default;
 };

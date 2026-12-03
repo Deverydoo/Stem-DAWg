@@ -31,6 +31,7 @@ Q_SIGNALS:
     void applyFixesRequested(const std::vector<daw::CleanupFix>& fixes);
     void muteRequested(const std::vector<std::size_t>& reportTracks);
     void cleanUpKeptRequested();
+    void removeJunkRequested();
 
 private:
     void fillTable(const daw::StemReport& report, const std::vector<QColor>& colors);
@@ -48,8 +49,10 @@ private:
     QPushButton* applyAll_ = nullptr;
     QPushButton* muteJunk_ = nullptr;
     QPushButton* cleanKept_ = nullptr;
+    QPushButton* removeJunk_ = nullptr;
     std::vector<std::vector<daw::CleanupFix>> adviceFixes_; // per advice item
     std::vector<std::optional<std::size_t>> adviceMutes_;  // per advice item: the track it suggests muting
     std::vector<std::size_t> junk_;                         // tracks the advice suggests muting
+    std::size_t junkStems_ = 0;                             // tracks the advice calls junk, muted or not
     bool running_ = false;
 };

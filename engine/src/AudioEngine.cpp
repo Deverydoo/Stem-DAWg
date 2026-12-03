@@ -48,7 +48,25 @@ void storeMax(std::atomic<double>& target, double value) noexcept
     }
 }
 
-// Adds a track's clips (clip gain applied) for frames [start, start + count)
+// The gain of a clip's fades at clip frame `at` (0 <= at < length).
+float clipFade(const ClipPlayback& clip, std::int64_t at) noexcept
+{
+    float g = 1.0f;
+    if (at < clip.fadeIn)
+        g = (static_cast<float>(at) + 0.5f) / static_cast<float>(clip.fadeIn);
+    const std::int64_t left = clip.length - at;
+    if (left <= clip.fadeOut)
+        g = std::min(g, (static_cast<float>(left) - 0.5f) / static_cast<float>(clip.fadeOut));
+    return g;
+}
+
+// Whether clip frames [at, at + count) touch a fade.
+bool inFade(const ClipPlayback& clip, std::int64_t at, std::int64_t count) noexcept
+{
+    return at < clip.fadeIn || at + count > clip.length - clip.fadeOut;
+}
+
+// Adds a track's clips (clip gain and fades applied) for frames [start, start + count)
 // into a stereo buffer. Mono media feeds both channels.
 void mixClips(const TrackPlayback& track, float masterGain, std::int64_t start, int count, float* left,
               float* right) noexcept
@@ -72,10 +90,16 @@ void mixClips(const TrackPlayback& track, float masterGain, std::int64_t start, 
         const float gain = clip.gain * masterGain;
         const int channels = asset.numChannels();
         float* out[2] = {left + offset, right + offset};
+        const std::int64_t at = from - clip.timelineStart;
+        const bool fading = inFade(clip, at, frames);
         for (int c = 0; c < 2; ++c) {
             const float* in = asset.channelData(channels == 1 ? 0 : std::min(c, channels - 1)) + source;
-            for (int i = 0; i < frames; ++i)
-                out[c][i] += in[i] * gain;
+            if (fading)
+                for (int i = 0; i < frames; ++i)
+                    out[c][i] += in[i] * (gain * clipFade(clip, at + i));
+            else
+                for (int i = 0; i < frames; ++i)
+                    out[c][i] += in[i] * gain;
         }
     }
 }
@@ -660,6 +684,8 @@ void AudioEngine::render(const PlaybackSnapshot& snapshot, float* const* outputs
                 const int assetChannels = asset.numChannels();
                 // Frames of this segment that are still inside the gain ramp.
                 const int ramped = std::clamp(remaining - offset, 0, count);
+                const std::int64_t at = start - clip.timelineStart;
+                const bool fading = inFade(clip, at, count);
 
                 for (int c = 0; c < renderChannels; ++c) {
                     const int sourceChannel = assetChannels == 1 ? 0 : c;
@@ -667,6 +693,14 @@ void AudioEngine::render(const PlaybackSnapshot& snapshot, float* const* outputs
                         continue;
                     const float* in = asset.channelData(sourceChannel) + source;
                     float* out = outputs[c] + offset;
+                    if (fading) {
+                        for (int i = 0; i < count; ++i) {
+                            const float g = i < ramped ? ramp.start[c] + ramp.step[c] * static_cast<float>(ramp.position + offset + i + 1)
+                                                       : ramp.target[c];
+                            out[i] += in[i] * (clipGain * g * clipFade(clip, at + i));
+                        }
+                        continue;
+                    }
                     for (int i = 0; i < ramped; ++i) {
                         const float g = ramp.start[c] + ramp.step[c] * static_cast<float>(ramp.position + offset + i + 1);
                         out[i] += in[i] * (clipGain * g);

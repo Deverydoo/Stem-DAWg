@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 
 namespace fs = std::filesystem;
@@ -172,6 +173,138 @@ bool removeTrack(ProjectModel& model, const TrackId& id)
     model.tracks.erase(it);
     pruneUnusedMedia(model);
     return true;
+}
+
+namespace {
+
+/// Shortens fades that no longer fit a clip, the new one (`keep`) first.
+void fitFades(Clip& clip, bool keepFadeIn)
+{
+    if (clip.fadeIn + clip.fadeOut <= clip.length)
+        return;
+    if (keepFadeIn) {
+        clip.fadeIn = std::min(clip.fadeIn, clip.length);
+        clip.fadeOut = clip.length - clip.fadeIn;
+    } else {
+        clip.fadeOut = std::min(clip.fadeOut, clip.length);
+        clip.fadeIn = clip.length - clip.fadeOut;
+    }
+}
+
+} // namespace
+
+std::size_t cutRange(ProjectModel& model, const std::vector<TrackId>& tracks, std::int64_t start, std::int64_t end,
+                     std::int64_t fadeFrames)
+{
+    if (end <= start)
+        return 0;
+    fadeFrames = std::max<std::int64_t>(0, fadeFrames);
+    std::size_t cut = 0;
+    for (const TrackId& id : tracks) {
+        Track* track = model.findTrack(id);
+        if (track == nullptr)
+            continue;
+        std::vector<Clip> clips;
+        for (const Clip& clip : track->clips) {
+            const std::int64_t clipEnd = clip.timelineStart + clip.length;
+            if (clip.length <= 0 || end <= clip.timelineStart || start >= clipEnd) {
+                clips.push_back(clip);
+                continue;
+            }
+            ++cut;
+            const bool before = start > clip.timelineStart;
+            if (before) {
+                Clip left = clip;
+                left.length = start - clip.timelineStart;
+                left.fadeOut = std::min(fadeFrames, left.length);
+                fitFades(left, false);
+                clips.push_back(left);
+            }
+            if (end < clipEnd) {
+                Clip right = clip;
+                if (before)
+                    right.id = ClipId::generate();
+                right.timelineStart = end;
+                right.sourceStart = clip.sourceStart + (end - clip.timelineStart);
+                right.length = clipEnd - end;
+                right.fadeIn = std::min(fadeFrames, right.length);
+                fitFades(right, true);
+                clips.push_back(right);
+            }
+        }
+        track->clips = std::move(clips);
+    }
+    return cut;
+}
+
+std::size_t splitClips(ProjectModel& model, const std::vector<TrackId>& tracks, std::int64_t frame)
+{
+    std::size_t split = 0;
+    for (const TrackId& id : tracks) {
+        Track* track = model.findTrack(id);
+        if (track == nullptr)
+            continue;
+        std::vector<Clip> clips;
+        for (const Clip& clip : track->clips) {
+            if (frame <= clip.timelineStart || frame >= clip.timelineStart + clip.length) {
+                clips.push_back(clip);
+                continue;
+            }
+            ++split;
+            Clip left = clip, right = clip;
+            left.length = frame - clip.timelineStart;
+            left.fadeOut = 0;
+            fitFades(left, true);
+            right.id = ClipId::generate();
+            right.timelineStart = frame;
+            right.sourceStart = clip.sourceStart + left.length;
+            right.length = clip.length - left.length;
+            right.fadeIn = 0;
+            fitFades(right, false);
+            clips.push_back(left);
+            clips.push_back(right);
+        }
+        track->clips = std::move(clips);
+    }
+    return split;
+}
+
+std::size_t deleteClips(ProjectModel& model, const std::vector<ClipId>& ids, std::int64_t fadeFrames)
+{
+    fadeFrames = std::max<std::int64_t>(0, fadeFrames);
+    std::size_t deleted = 0;
+    for (Track& track : model.tracks) {
+        std::vector<Clip> gone;
+        std::erase_if(track.clips, [&](const Clip& clip) {
+            if (std::find(ids.begin(), ids.end(), clip.id) == ids.end())
+                return false;
+            gone.push_back(clip);
+            return true;
+        });
+        deleted += gone.size();
+        for (Clip& clip : track.clips)
+            for (const Clip& g : gone) {
+                if (clip.timelineStart + clip.length == g.timelineStart) {
+                    clip.fadeOut = std::max(clip.fadeOut, std::min(fadeFrames, clip.length));
+                    fitFades(clip, false);
+                }
+                if (clip.timelineStart == g.timelineStart + g.length) {
+                    clip.fadeIn = std::max(clip.fadeIn, std::min(fadeFrames, clip.length));
+                    fitFades(clip, true);
+                }
+            }
+    }
+    return deleted;
+}
+
+std::size_t keepOnlyRange(ProjectModel& model, const std::vector<TrackId>& tracks, std::int64_t start, std::int64_t end,
+                          std::int64_t fadeFrames)
+{
+    if (end <= start)
+        return 0;
+    std::size_t cut = cutRange(model, tracks, std::numeric_limits<std::int64_t>::min() / 4, start, fadeFrames);
+    cut += cutRange(model, tracks, end, std::numeric_limits<std::int64_t>::max() / 4, fadeFrames);
+    return cut;
 }
 
 void pruneUnusedMedia(ProjectModel& model)

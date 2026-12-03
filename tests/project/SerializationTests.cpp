@@ -75,6 +75,12 @@ TEST_CASE("Validation catches dangling references and duplicate ids", "[project]
     model = makeRichProject();
     model.tracks[0].pan = 1.5;
     REQUIRE_FALSE(validateProject(model).ok());
+
+    model = makeRichProject();
+    model.tracks[0].clips[1].fadeIn = model.tracks[0].clips[1].length; // with its fade-out, longer than the clip
+    REQUIRE_FALSE(validateProject(model).ok());
+    model.tracks[0].clips[1].fadeIn = -1;
+    REQUIRE_FALSE(validateProject(model).ok());
 }
 
 TEST_CASE("Optional fields fall back to defaults", "[project][serialize]")

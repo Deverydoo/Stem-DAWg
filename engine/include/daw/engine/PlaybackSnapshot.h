@@ -29,6 +29,8 @@ struct ClipPlayback {
     std::int64_t sourceStart = 0;      // frame offset into asset
     std::int64_t length = 0;           // frames
     float gain = 1.0f;
+    std::int64_t fadeIn = 0;  // linear fades inside the clip, frames
+    std::int64_t fadeOut = 0;
 };
 
 struct TrackPlayback {

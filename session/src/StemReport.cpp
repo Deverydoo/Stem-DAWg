@@ -11,6 +11,7 @@
 #include <daw/dsp/SpectralDenoiser.h>
 #include <daw/engine/AudioEngine.h>
 #include <daw/project/ProjectSerializer.h>
+#include <daw/session/ProjectOperations.h>
 #include <daw/session/Renderer.h>
 #include <daw/session/SnapshotBuilder.h>
 
@@ -1288,6 +1289,24 @@ std::size_t muteTracks(ProjectModel& model, const StemReport& report, const std:
         }
     }
     return changed;
+}
+
+std::vector<std::size_t> junkStems(const StemReport& report)
+{
+    std::vector<std::size_t> out;
+    for (const StemAdvice& a : report.advice)
+        if (a.code == "junk" && a.track && std::find(out.begin(), out.end(), *a.track) == out.end())
+            out.push_back(*a.track);
+    return out;
+}
+
+std::size_t removeTracks(ProjectModel& model, const StemReport& report, const std::vector<std::size_t>& tracks)
+{
+    std::size_t removed = 0;
+    for (std::size_t i : tracks)
+        if (i < report.tracks.size() && removeTrack(model, report.tracks[i].track))
+            ++removed;
+    return removed;
 }
 
 KeptStemCleanup cleanUpKeptStems(ProjectModel& model, const StemReport& report)

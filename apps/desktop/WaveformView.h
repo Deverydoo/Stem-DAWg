@@ -5,7 +5,11 @@
 
 // Arrangement-style waveform display: read-only lanes, ruler, playhead,
 // analysis markers, click-to-seek, zoom/scroll, and a time selection (drag
-// across the lanes; Shift+click extends it, Esc clears it). With tracked
+// across the lanes; Shift+click extends it, Esc clears it). The selection
+// covers the lanes the drag went over (the tracks a cut applies to).
+// Two tools: Selection (click a clip to select it, Ctrl+click to add or take
+// away; a click on the ruler seeks) and Razor (click a clip to cut it there,
+// Shift+click to cut every track). With tracked
 // beats the selection's ends snap to the beats, or to bars when zoomed out;
 // Alt held while dragging selects freely. Draws from peak
 // pyramids only, so cost is independent of file length. Track headers live in
@@ -24,10 +28,13 @@
 #include <vector>
 
 struct WaveformClip {
+    QString id; // the model's clip id
     std::shared_ptr<const daw::PeakPyramid> peaks; // null while loading
     std::int64_t timelineStart = 0; // project frames
     std::int64_t sourceStart = 0;   // project frames
     std::int64_t length = 0;        // project frames
+    std::int64_t fadeIn = 0;        // project frames
+    std::int64_t fadeOut = 0;
     double mediaRate = 0.0;
     QString name;
 };
@@ -43,6 +50,8 @@ class WaveformView final : public QWidget {
     Q_OBJECT
 
 public:
+    enum class Tool { Select, Razor };
+
     static constexpr int kRulerHeight = 40;
     static constexpr int kBarRowHeight = 20; // bars and beats above, time below
 
@@ -69,7 +78,16 @@ public:
     bool hasSelection() const noexcept { return selectionEnd_ > selectionStart_; }
     std::int64_t selectionStart() const noexcept { return selectionStart_; }
     std::int64_t selectionEnd() const noexcept { return selectionEnd_; }
+    /// The lanes the selection covers, [first, last]; -1 when there are none.
+    int selectionFirstLane() const noexcept { return selectionFirstLane_; }
+    int selectionLastLane() const noexcept { return selectionLastLane_; }
     void clearSelection();
+
+    void setTool(Tool tool);
+    Tool tool() const noexcept { return tool_; }
+    /// The selected clips' ids.
+    const std::vector<QString>& selectedClips() const noexcept { return selectedClips_; }
+    void clearClipSelection();
 
 Q_SIGNALS:
     void seekRequested(qint64 projectFrame);
@@ -77,6 +95,9 @@ Q_SIGNALS:
     void selectionChanged(qint64 start, qint64 end);
     /// A press on a lane (index into the lanes given to setLanes).
     void laneClicked(int lane);
+    /// The razor was clicked at `frame` on `lane` (every lane when allLanes).
+    void razorRequested(int lane, qint64 frame, bool allLanes);
+    void clipSelectionChanged(int count);
     void laneLayoutChanged(int laneHeight, int scrollY);
     void verticalRangeChanged(int maximum, int pageStep);
 
@@ -88,6 +109,8 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
 
 private:
@@ -105,6 +128,14 @@ private:
     void drawClip(class QPainter& painter, const WaveformLane& lane, const WaveformClip& clip, const class QRect& laneRect);
     void seekToX(double x);
     void setSelection(std::int64_t a, std::int64_t b);
+    /// The lane under `y`, clamped to the lanes; -1 without lanes.
+    int laneAt(double y) const noexcept;
+    void setSelectionLanes(int a, int b);
+    /// The clip on `lane` playing at `frame`, or null.
+    const WaveformClip* clipAt(int lane, std::int64_t frame) const noexcept;
+    bool isSelected(const QString& clipId) const noexcept;
+    void setClipSelection(std::vector<QString> ids);
+    void drawRazorHover(class QPainter& painter, int lanesBottom);
     /// The frame a selection end at `frame` snaps to (itself when snapping is
     /// off, Alt is held, or there are no tracked beats).
     std::int64_t snapped(std::int64_t frame, Qt::KeyboardModifiers modifiers) const;
@@ -124,6 +155,17 @@ private:
     std::int64_t playhead_ = 0;
     std::int64_t selectionStart_ = 0;
     std::int64_t selectionEnd_ = 0;
+    int selectionFirstLane_ = -1;
+    int selectionLastLane_ = -1;
+    int anchorLane_ = -1;         // the lane the selecting drag started on
+    Tool tool_ = Tool::Select;
+    std::vector<QString> selectedClips_;
+    int pressLane_ = -1;            // where a selection-tool press landed
+    std::int64_t pressFrame_ = 0;
+    Qt::KeyboardModifiers pressModifiers_;
+    double hoverX_ = -1.0;          // razor: the cursor, -1 when outside
+    double hoverY_ = -1.0;
+    bool hoverAll_ = false;         // razor: Shift held (every lane)
     std::int64_t dragAnchor_ = 0; // the fixed end while selecting
     bool snapAnchor_ = false;     // the anchor is a click point, snapped with the other end
     bool snap_ = true;

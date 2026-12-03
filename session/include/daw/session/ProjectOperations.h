@@ -36,6 +36,35 @@ std::int64_t mediaLengthInProjectFrames(const ProjectModel& model, const MediaRe
 /// Returns false when nothing changed or the track does not exist.
 bool setTrackSolo(ProjectModel& model, const TrackId& track, bool soloed, bool exclusive);
 
+/// Fade length at the edges of a cut (5 ms, as the engine's declick).
+inline constexpr double kCutFadeSeconds = 0.005;
+
+/// Cuts timeline frames [start, end) out of the tracks' clips; everything
+/// else stays where it is. A clip the range splits becomes two clips (the
+/// second with a new id) playing the same media; a clip inside the range goes.
+/// The audio fades out into the cut and back in after it over `fadeFrames`
+/// (less in a piece too short for it); a clip's own fades elsewhere stay.
+/// Non-destructive: the media is untouched. Returns the number of clips cut.
+std::size_t cutRange(ProjectModel& model, const std::vector<TrackId>& tracks, std::int64_t start, std::int64_t end,
+                     std::int64_t fadeFrames);
+
+/// Keeps only timeline frames [start, end) of the tracks' clips: cuts
+/// everything before and after, with fades at the two edges.
+std::size_t keepOnlyRange(ProjectModel& model, const std::vector<TrackId>& tracks, std::int64_t start, std::int64_t end,
+                          std::int64_t fadeFrames);
+
+/// Splits the tracks' clips at timeline frame `frame` (the razor): a clip
+/// playing across it becomes two clips on the same media, the second with a
+/// new id, together playing exactly what it played (no fades are added, so the
+/// split is inaudible). Returns the number of clips split.
+std::size_t splitClips(ProjectModel& model, const std::vector<TrackId>& tracks, std::int64_t frame);
+
+/// Deletes clips, leaving the gap (no ripple: every other clip stays where it
+/// is). A remaining clip that played right up to a deleted one fades out into
+/// the gap (and one right after it fades in) over `fadeFrames`, so the edge
+/// does not click. Returns the number of clips deleted.
+std::size_t deleteClips(ProjectModel& model, const std::vector<ClipId>& clips, std::int64_t fadeFrames);
+
 /// Short track names for a batch of files imported together: removes the
 /// text every name shares at the start and end, when it ends at a separator
 /// ("Song_ (Bass)", "Song_ (Drum Kit)" -> "Bass", "Drum Kit"). Names that

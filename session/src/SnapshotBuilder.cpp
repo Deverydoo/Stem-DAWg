@@ -150,6 +150,11 @@ std::unique_ptr<PlaybackSnapshot> buildPlaybackSnapshot(const ProjectModel& mode
             cp.length = map.toEngine(clip.timelineStart + clip.length) - cp.timelineStart;
             cp.sourceStart = map.toEngine(clip.sourceStart);
             cp.gain = static_cast<float>(dbToGain(clip.gainDb));
+            if (clip.fadeIn > 0)
+                cp.fadeIn = std::min(cp.length, map.toEngine(clip.timelineStart + clip.fadeIn) - cp.timelineStart);
+            if (clip.fadeOut > 0)
+                cp.fadeOut = std::min(cp.length - cp.fadeIn,
+                                      cp.timelineStart + cp.length - map.toEngine(clip.timelineStart + clip.length - clip.fadeOut));
             snapshot->endFrame = std::max(snapshot->endFrame, cp.timelineStart + cp.length);
             if (std::find(snapshot->keepAlive.begin(), snapshot->keepAlive.end(), loaded->rendition)
                 == snapshot->keepAlive.end())

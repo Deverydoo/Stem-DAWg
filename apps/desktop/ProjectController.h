@@ -117,6 +117,16 @@ public:
     /// to the rest (one undo step), then suppresses bleed in the stems still
     /// playing (medium; a second undo step once rendered).
     void cleanUpKeptStems();
+    /// Removes the junk stems that are muted (one undo step); a junk stem left
+    /// playing was kept on purpose and stays. The stem report runs again.
+    void removeJunkStems();
+    /// Cuts the range out of the tracks (or, with keepOnly, everything outside
+    /// it); the rest stays in place. One undo step.
+    void cutSelection(const std::vector<daw::TrackId>& tracks, daw::FrameRange range, bool keepOnly);
+    /// The razor: splits the tracks' clips at `frame`. One undo step.
+    void splitClips(const std::vector<daw::TrackId>& tracks, std::int64_t frame);
+    /// Deletes clips, leaving the gap (no ripple). One undo step.
+    void deleteClips(const std::vector<daw::ClipId>& clips);
     /// A/B listening: plays every track without its clean-up. Not saved; renders
     /// and the stem report always include the clean-up.
     void setCleanupBypassed(bool bypassed);

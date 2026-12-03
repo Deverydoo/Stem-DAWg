@@ -146,6 +146,130 @@ TEST_CASE("The undo history is limited", "[session][undo]")
     CHECK_FALSE(undo.canRedo());
 }
 
+TEST_CASE("Cutting a range out of tracks keeps the rest in place", "[session][tracks][cut]")
+{
+    ProjectModel model = twoTracks(); // one 48000-frame clip per track
+    const TrackId bass = model.tracks[0].id;
+    const Clip whole = model.tracks[0].clips[0];
+    constexpr std::int64_t fade = 240;
+
+    // A cut in the middle: two clips on the same media, the second where it was, fading at the cut.
+    CHECK(cutRange(model, {bass}, 10000, 20000, fade) == 1);
+    REQUIRE(model.tracks[0].clips.size() == 2);
+    const Clip& left = model.tracks[0].clips[0];
+    const Clip& right = model.tracks[0].clips[1];
+    CHECK(left.id == whole.id);
+    CHECK(left.timelineStart == 0);
+    CHECK(left.length == 10000);
+    CHECK(left.fadeIn == 0);
+    CHECK(left.fadeOut == fade);
+    CHECK(right.id != whole.id);
+    CHECK(right.media == whole.media);
+    CHECK(right.timelineStart == 20000);
+    CHECK(right.sourceStart == 20000);
+    CHECK(right.length == 28000);
+    CHECK(right.fadeIn == fade);
+    CHECK(right.fadeOut == 0);
+    CHECK(model.tracks[1].clips.size() == 1); // other tracks untouched
+    CHECK(model.tracks[1].clips[0].length == 48000);
+
+    // Nothing plays there any more; a cut over the edges trims; a cut over a whole clip removes it.
+    CHECK(cutRange(model, {bass}, 12000, 18000, fade) == 0);
+    CHECK(cutRange(model, {bass}, 5000, 25000, fade) == 2);
+    REQUIRE(model.tracks[0].clips.size() == 2);
+    CHECK(model.tracks[0].clips[0].length == 5000);
+    CHECK(model.tracks[0].clips[1].timelineStart == 25000);
+    CHECK(model.tracks[0].clips[1].sourceStart == 25000);
+    CHECK(model.tracks[0].clips[1].length == 23000);
+    CHECK(cutRange(model, {bass}, 24000, 49000, fade) == 1);
+    REQUIRE(model.tracks[0].clips.size() == 1);
+    CHECK(cutRange(model, {bass}, 30000, 20000, fade) == 0); // empty range
+
+    // A piece shorter than the fade gets all of it as fade; its other fade shrinks to fit.
+    CHECK(cutRange(model, {bass}, 100, 4000, fade) == 1);
+    REQUIRE(model.tracks[0].clips.size() == 2);
+    CHECK(model.tracks[0].clips[0].length == 100);
+    CHECK(model.tracks[0].clips[0].fadeOut == 100);
+    CHECK(model.tracks[0].clips[0].fadeIn == 0);
+    CHECK(model.tracks[0].clips[1].length == 1000);
+    CHECK(model.tracks[0].clips[1].fadeIn == fade);
+    CHECK(model.tracks[0].clips[1].fadeOut == fade); // the earlier cut's fade stays
+    model.tracks[0].clips[1].fadeOut = 900;
+    CHECK(cutRange(model, {bass}, 4000, 4500, fade) == 1); // the new fade-in wins; the old fade-out shrinks
+    CHECK(model.tracks[0].clips[1].length == 500);
+    CHECK(model.tracks[0].clips[1].fadeIn == fade);
+    CHECK(model.tracks[0].clips[1].fadeOut == 500 - fade);
+
+    // Keep only: everything before and after goes, on every track asked for.
+    ProjectModel kept = twoTracks();
+    CHECK(keepOnlyRange(kept, {kept.tracks[0].id, kept.tracks[1].id}, 1000, 3000, fade) == 4);
+    for (const Track& t : kept.tracks) {
+        REQUIRE(t.clips.size() == 1);
+        CHECK(t.clips[0].timelineStart == 1000);
+        CHECK(t.clips[0].sourceStart == 1000);
+        CHECK(t.clips[0].length == 2000);
+        CHECK(t.clips[0].fadeIn == fade);
+        CHECK(t.clips[0].fadeOut == fade);
+    }
+    CHECK(keepOnlyRange(kept, {kept.tracks[0].id}, 1000, 3000, fade) == 0);
+}
+
+TEST_CASE("The razor splits clips in place; deleting a piece leaves the gap", "[session][tracks][cut]")
+{
+    ProjectModel model = twoTracks(); // one 48000-frame clip per track
+    const TrackId bass = model.tracks[0].id, drums = model.tracks[1].id;
+    const Clip whole = model.tracks[0].clips[0];
+    constexpr std::int64_t fade = 240;
+
+    // Split twice: three pieces playing exactly what the clip played, no fades.
+    CHECK(splitClips(model, {bass}, 10000) == 1);
+    CHECK(splitClips(model, {bass}, 30000) == 1);
+    CHECK(splitClips(model, {bass}, 30000) == 0); // already a cut there
+    CHECK(splitClips(model, {bass}, 0) == 0);     // the clip's edges are not inside it
+    CHECK(splitClips(model, {bass}, 48000) == 0);
+    REQUIRE(model.tracks[0].clips.size() == 3);
+    const auto& c = model.tracks[0].clips;
+    CHECK(c[0].id == whole.id);
+    CHECK(c[1].id != c[2].id);
+    std::int64_t at = 0;
+    for (const Clip& piece : c) {
+        CHECK(piece.media == whole.media);
+        CHECK(piece.timelineStart == at);
+        CHECK(piece.sourceStart == at);
+        CHECK(piece.fadeIn == 0);
+        CHECK(piece.fadeOut == 0);
+        at += piece.length;
+    }
+    CHECK(at == 48000);
+    CHECK(model.tracks[1].clips.size() == 1);
+
+    // Delete the middle piece: the others stay put and fade at the gap.
+    const ClipId middle = c[1].id;
+    CHECK(deleteClips(model, {middle}, fade) == 1);
+    REQUIRE(model.tracks[0].clips.size() == 2);
+    CHECK(model.tracks[0].clips[0].timelineStart == 0);
+    CHECK(model.tracks[0].clips[0].length == 10000);
+    CHECK(model.tracks[0].clips[0].fadeOut == fade);
+    CHECK(model.tracks[0].clips[0].fadeIn == 0);
+    CHECK(model.tracks[0].clips[1].timelineStart == 30000);
+    CHECK(model.tracks[0].clips[1].sourceStart == 30000);
+    CHECK(model.tracks[0].clips[1].fadeIn == fade);
+    CHECK(model.tracks[0].clips[1].fadeOut == 0);
+    CHECK(deleteClips(model, {middle}, fade) == 0);
+
+    // Every track at once, and pieces on two tracks deleted together.
+    CHECK(splitClips(model, {bass, drums}, 20000) == 1); // only drums plays at 20000
+    CHECK(splitClips(model, {bass, drums}, 40000) == 2);
+    REQUIRE(model.tracks[1].clips.size() == 3);
+    CHECK(deleteClips(model, {model.tracks[0].clips.back().id, model.tracks[1].clips.back().id}, fade) == 2);
+    CHECK(model.tracks[0].clips.back().timelineStart + model.tracks[0].clips.back().length == 40000);
+    CHECK(model.tracks[0].clips.back().fadeOut == fade);
+    CHECK(model.tracks[1].clips.size() == 2);
+    CHECK(model.tracks[1].clips[0].length == 20000); // not next to the deleted piece: no fade
+    CHECK(model.tracks[1].clips[0].fadeOut == 0);
+    CHECK(model.tracks[1].clips[1].fadeOut == fade);
+}
+
 TEST_CASE("Renaming and removing tracks", "[session][tracks]")
 {
     ProjectModel model = twoTracks();

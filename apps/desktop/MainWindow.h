@@ -67,6 +67,10 @@ private:
     void showCleanupPanel(const QString& trackId = {});
     /// The waveform's time selection, if any.
     std::optional<daw::FrameRange> timeSelection() const;
+    /// The tracks the selection covers (its lanes), in project order.
+    std::vector<daw::TrackId> selectedTracks() const;
+    void cutSelection(bool keepOnly);
+    void splitAtPlayhead(bool allTracks);
     void analyzeEverything();
     void togglePlayPause();
     void stopAndReturnToStart();
@@ -106,6 +110,8 @@ private:
     QAction* bypassCleanup_ = nullptr;
     QAction* listenRemoved_ = nullptr;
     QAction* undoAction_ = nullptr;
+    QAction* selectTool_ = nullptr;
+    QAction* razorTool_ = nullptr;
     QAction* redoAction_ = nullptr;
     LoudnessDisplay* loudness_ = nullptr;
     QLabel* timeLabel_ = nullptr;
