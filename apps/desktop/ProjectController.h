@@ -113,6 +113,10 @@ public:
     void applyCleanupFixes(const std::vector<daw::CleanupFix>& fixes);
     /// Mutes stem report tracks (indices refer to the current report), as one undo step.
     void muteReportTracks(const std::vector<std::size_t>& tracks);
+    /// Clean Up Kept Stems: mutes the junk stems and applies the report's fixes
+    /// to the rest (one undo step), then suppresses bleed in the stems still
+    /// playing (medium; a second undo step once rendered).
+    void cleanUpKeptStems();
     /// A/B listening: plays every track without its clean-up. Not saved; renders
     /// and the stem report always include the clean-up.
     void setCleanupBypassed(bool bypassed);

@@ -125,6 +125,15 @@ std::vector<TrackId> bleedTracks(const ProjectModel& model)
     return out;
 }
 
+std::vector<TrackId> unmutedBleedTracks(const ProjectModel& model)
+{
+    std::vector<TrackId> out;
+    for (const TrackId& id : bleedTracks(model))
+        if (const Track* track = model.findTrack(id); track != nullptr && !track->muted)
+            out.push_back(id);
+    return out;
+}
+
 std::optional<MediaDerivation> trackBleedSuppression(const ProjectModel& model, const TrackId& track)
 {
     auto processing = trackProcessing(model, track);

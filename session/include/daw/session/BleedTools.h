@@ -57,6 +57,10 @@ const BleedStrength& bleedStrengthFor(double reductionDb);
 /// synthesised and carries no bleed), in project order.
 std::vector<TrackId> bleedTracks(const ProjectModel& model);
 
+/// The tracks "all stems" means as targets: bleedTracks() that are not muted.
+/// Muted stems (junk ones, mostly) still take part as references.
+std::vector<TrackId> unmutedBleedTracks(const ProjectModel& model);
+
 struct BleedTrackOutcome {
     TrackId track;
     std::vector<MediaRef> media;     // processed copies, one per original the track plays

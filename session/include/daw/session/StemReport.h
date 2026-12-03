@@ -207,6 +207,17 @@ std::vector<std::size_t> junkTracks(const StemReport& report);
 /// ids). Returns the number of tracks that were not muted before.
 std::size_t muteTracks(ProjectModel& model, const StemReport& report, const std::vector<std::size_t>& tracks);
 
+struct KeptStemCleanup {
+    std::size_t muted = 0; // junk stems muted now
+    std::size_t fixed = 0; // tracks whose chain changed
+};
+
+/// The first part of Clean Up Kept Stems: mutes the junk stems, then applies
+/// every fix the advice suggests to the tracks still playing (not muted, by
+/// the user or just now). Bleed suppression on the same tracks follows
+/// (unmutedBleedTracks), rendered in the background.
+KeptStemCleanup cleanUpKeptStems(ProjectModel& model, const StemReport& report);
+
 /// Short summary of a chain, e.g. "HP 120 Hz 24 dB/oct, expander -44 dB, DC"; empty when it has no stages.
 std::string describeCleanup(const TrackCleanup& cleanup);
 

@@ -6,6 +6,7 @@
 // a synth, a residue stem that only repeats the synth very quietly, and an
 // empty stem. The mix of them clips.
 
+#include <daw/session/BleedTools.h>
 #include <daw/session/ProjectOperations.h>
 #include <daw/session/StemReport.h>
 
@@ -354,6 +355,48 @@ TEST_CASE("Stem report finds junk stems by their song value and mutes them", "[s
     CHECK_FALSE(muted->mute);
     CHECK(junkTracks(*again).empty());
     CHECK(*again->tracks[woodwinds].songValueDb == Approx(*w.songValueDb).margin(1e-6)); // mute does not change the value
+}
+
+TEST_CASE("Clean Up Kept Stems mutes the junk and fixes only the stems still playing", "[session][stems][junk]")
+{
+    Fixture f;
+    f.model.sampleRate = kRate;
+    const std::size_t kept = f.add("Bass", gatedBass(0.5f, 0.0f));
+    const std::size_t userMuted = f.add("Guitar", gatedBass(0.5f, 0.0f));
+    const std::size_t junk = f.add("Woodwinds", gatedBass(0.01f, 0.0f));
+    f.model.tracks[userMuted].muted = true;
+    StemReport report;
+    for (const Track& t : f.model.tracks) {
+        TrackStemReport r;
+        r.track = t.id;
+        r.name = t.name;
+        report.tracks.push_back(r);
+    }
+    ExpanderSettings expander;
+    expander.enabled = true;
+    expander.thresholdDb = -40.0;
+    StemAdvice bed;
+    bed.code = "noise-bed";
+    bed.track = kept;
+    bed.fixes = {{.track = kept, .expander = expander}, {.track = userMuted, .expander = expander}};
+    StemAdvice leak;
+    leak.code = "junk";
+    leak.track = junk;
+    leak.mute = true;
+    report.advice = {bed, leak};
+
+    const auto done = cleanUpKeptStems(f.model, report);
+    CHECK(done.muted == 1);
+    CHECK(done.fixed == 1);
+    CHECK(f.model.tracks[junk].muted);
+    CHECK(f.model.tracks[kept].cleanup.expander.enabled);
+    CHECK_FALSE(f.model.tracks[userMuted].cleanup.expander.enabled); // muted by the user: left alone
+    // Bleed suppression: every stem is a reference, only the kept one a target.
+    CHECK(bleedTracks(f.model).size() == 3);
+    CHECK(unmutedBleedTracks(f.model) == std::vector<TrackId>{f.model.tracks[kept].id});
+    const auto again = cleanUpKeptStems(f.model, report);
+    CHECK(again.muted == 0);
+    CHECK(again.fixed == 0);
 }
 
 TEST_CASE("Advice rules: a stem that is part of another stem's part", "[session][stems][junk]")

@@ -508,13 +508,20 @@ void MainWindow::buildMenus()
             project_->muteReportTracks(junk);
     })->setStatusTip(tr("Mute the stems the song hardly changes without (the stem report's junk stems)"));
     cleanup->addAction(tr("Suppress &Bleed in All Stems"), this, [this] {
-        const auto tracks = daw::bleedTracks(project_->model());
-        if (tracks.size() < 2) {
+        if (daw::bleedTracks(project_->model()).size() < 2) {
             statusBar()->showMessage(tr("Bleed suppression compares stems: import at least two tracks of recorded audio."), 6000);
             return;
         }
+        const auto tracks = daw::unmutedBleedTracks(project_->model());
+        if (tracks.empty()) {
+            statusBar()->showMessage(tr("Every stem is muted: unmute the stems to clean."), 6000);
+            return;
+        }
         project_->suppressBleed(tracks, daw::kBleedStrengths[1]);
-    })->setStatusTip(tr("Turn each stem down where another stem owns the sound (medium strength; renders copies, Ctrl+Z undoes)"));
+    })->setStatusTip(tr("Turn each unmuted stem down where another stem owns the sound (medium strength; renders copies, Ctrl+Z undoes)"));
+    cleanup->addAction(tr("Clean Up &Kept Stems"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K), this,
+                       [this] { project_->cleanUpKeptStems(); })
+        ->setStatusTip(tr("Mute the junk stems, apply every fix the stem report suggests to the rest, and suppress bleed in them"));
     cleanup->addSeparator();
     cleanup->addAction(bypassCleanup_);
     cleanup->addAction(listenRemoved_);
@@ -595,6 +602,7 @@ void MainWindow::connectSignals()
             [this](const std::vector<daw::CleanupFix>& fixes) { project_->applyCleanupFixes(fixes); });
     connect(stemPanel_, &StemReportPanel::muteRequested, this,
             [this](const std::vector<std::size_t>& tracks) { project_->muteReportTracks(tracks); });
+    connect(stemPanel_, &StemReportPanel::cleanUpKeptRequested, this, [this] { project_->cleanUpKeptStems(); });
     connect(stemPanel_, &StemReportPanel::trackActivated, this, [this](int index) {
         const daw::StemReport* report = project_->stemReport();
         if (report != nullptr && index >= 0 && static_cast<std::size_t>(index) < report->tracks.size())
@@ -645,7 +653,11 @@ void MainWindow::connectSignals()
             [this](const QString& id) { project_->revertProcessing(daw::TrackId(id.toStdString())); });
     connect(cleanupPanel_, &CleanupPanel::bleedRequested, this, [this](const QString& id, double reductionDb) {
         const std::vector<daw::TrackId> tracks =
-            id.isEmpty() ? daw::bleedTracks(project_->model()) : std::vector<daw::TrackId>{daw::TrackId(id.toStdString())};
+            id.isEmpty() ? daw::unmutedBleedTracks(project_->model()) : std::vector<daw::TrackId>{daw::TrackId(id.toStdString())};
+        if (tracks.empty()) {
+            statusBar()->showMessage(tr("Every stem is muted: unmute the stems to clean."), 6000);
+            return;
+        }
         project_->suppressBleed(tracks, daw::bleedStrengthFor(reductionDb));
     });
     connect(project_.get(), &ProjectController::bleedLossWarning, this, [this](const QStringList& names, double worstDb) {

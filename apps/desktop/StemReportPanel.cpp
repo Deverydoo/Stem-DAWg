@@ -209,8 +209,15 @@ StemReportPanel::StemReportPanel(QWidget* parent) : QWidget(parent)
         if (!junk_.empty())
             Q_EMIT muteRequested(junk_);
     });
+    cleanKept_ = new QPushButton(tr("Clean Up Kept Stems"), this);
+    cleanKept_->setToolTip(helpTip(tr("Clean up kept stems (Ctrl+Shift+K)"),
+                                   tr("Does the whole clean-up in one go: mutes the junk stems, sets up every fix the report\n"
+                                      "suggests on the stems still playing, then renders bleed suppression (medium) for them.\n"
+                                      "Two undo steps: the bleed render, then the mutes and fixes.")));
+    connect(cleanKept_, &QPushButton::clicked, this, &StemReportPanel::cleanUpKeptRequested);
     auto* adviceButtons = new QHBoxLayout;
     adviceButtons->setContentsMargins(0, 0, 0, 0);
+    adviceButtons->addWidget(cleanKept_);
     adviceButtons->addWidget(muteJunk_);
     adviceButtons->addStretch(1);
     adviceButtons->addWidget(applyFix_);
@@ -283,6 +290,7 @@ void StemReportPanel::updateFixButtons()
     applyFix_->setEnabled(!running_ && selectedHasFix);
     applyFix_->setText(selectedMutes ? tr("Mute Stem") : tr("Apply Fix"));
     muteJunk_->setEnabled(!running_ && !junk_.empty());
+    cleanKept_->setEnabled(!running_ && !adviceFixes_.empty());
     muteJunk_->setText(junk_.empty() ? tr("Mute Junk Stems") : tr("Mute Junk Stems (%1)").arg(junk_.size()));
     applyAll_->setEnabled(!running_ && total > 0);
     applyAll_->setText(total > 0 ? tr("Apply All Fixes (%1)").arg(total) : tr("Apply All Fixes"));

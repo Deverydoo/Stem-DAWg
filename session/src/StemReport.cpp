@@ -1290,6 +1290,22 @@ std::size_t muteTracks(ProjectModel& model, const StemReport& report, const std:
     return changed;
 }
 
+KeptStemCleanup cleanUpKeptStems(ProjectModel& model, const StemReport& report)
+{
+    KeptStemCleanup out;
+    out.muted = muteTracks(model, report, junkTracks(report));
+    std::vector<CleanupFix> fixes;
+    for (const CleanupFix& fix : allCleanupFixes(report)) {
+        if (fix.track >= report.tracks.size())
+            continue;
+        const Track* track = model.findTrack(report.tracks[fix.track].track);
+        if (track != nullptr && !track->muted)
+            fixes.push_back(fix);
+    }
+    out.fixed = applyCleanupFixes(model, report, fixes);
+    return out;
+}
+
 std::size_t applyCleanupFixes(ProjectModel& model, const StemReport& report, const std::vector<CleanupFix>& fixes)
 {
     std::vector<TrackId> changed;

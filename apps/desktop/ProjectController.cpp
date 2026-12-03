@@ -713,6 +713,31 @@ void ProjectController::muteReportTracks(const std::vector<std::size_t>& tracks)
     Q_EMIT statusMessage(tr("Muted %n junk stem(s). Undo (Ctrl+Z) brings them back.", nullptr, static_cast<int>(changed)));
 }
 
+void ProjectController::cleanUpKeptStems()
+{
+    if (!stemReport_) {
+        Q_EMIT statusMessage(tr("Run the stem report first (Ctrl+R)"));
+        return;
+    }
+    if (isRenderRunning()) {
+        Q_EMIT statusMessage(tr("Wait for the render that is running to finish."));
+        return;
+    }
+    daw::KeptStemCleanup done;
+    applyEdit(tr("Clean Up Kept Stems"), {}, [&](daw::ProjectModel& model) {
+        done = daw::cleanUpKeptStems(model, *stemReport_);
+        return done.muted > 0 || done.fixed > 0;
+    });
+    if (done.muted > 0 || done.fixed > 0)
+        Q_EMIT mixerChanged();
+    const auto targets = daw::unmutedBleedTracks(model_);
+    if (daw::bleedTracks(model_).size() >= 2 && !targets.empty()) {
+        suppressBleed(targets, daw::kBleedStrengths[1]);
+        return;
+    }
+    Q_EMIT statusMessage(tr("Muted %1 junk stem(s), clean-up set on %2 track(s).").arg(done.muted).arg(done.fixed));
+}
+
 void ProjectController::setCleanupBypassed(bool bypassed)
 {
     if (cleanupBypassed_ == bypassed)
