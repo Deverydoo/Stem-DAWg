@@ -19,6 +19,7 @@ daw_add_module(session
         src/VoiceTools.cpp
         src/ProcessedMedia.cpp
         src/BleedTools.cpp
+        src/QuietCuts.cpp
     PUBLIC_DEPS
         daw::core
         daw::media

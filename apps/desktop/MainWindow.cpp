@@ -29,6 +29,7 @@
 #include <daw/media/AudioFileDecoder.h>
 #include <daw/media/Midi.h>
 #include <daw/project/MusicalTime.h>
+#include <daw/session/ProjectOperations.h>
 #include <daw/session/SnapshotBuilder.h>
 
 #include <QAction>
@@ -425,7 +426,10 @@ void MainWindow::buildMenus()
     razorTool_ = editMenu->addAction(tr("&Razor Tool"), QKeySequence(Qt::Key_C), this,
                                      [this] { waveform_->setTool(WaveformView::Tool::Razor); });
     razorTool_->setStatusTip(tr("Click a clip to cut it there; Shift+click cuts every track"));
-    for (QAction* a : {selectTool_, razorTool_}) {
+    trackForwardTool_ = editMenu->addAction(tr("&Track Select Forward Tool"), QKeySequence(Qt::Key_A), this,
+                                            [this] { waveform_->setTool(WaveformView::Tool::TrackForward); });
+    trackForwardTool_->setStatusTip(tr("Click a clip to select it and everything after it on its track; Shift+click: every track"));
+    for (QAction* a : {selectTool_, razorTool_, trackForwardTool_}) {
         a->setCheckable(true);
         tools->addAction(a);
     }
@@ -435,6 +439,21 @@ void MainWindow::buildMenus()
     editMenu->addAction(tr("Cut All Tracks at Playhead"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K), this,
                         [this] { splitAtPlayhead(true); })
         ->setStatusTip(tr("Cut every track at the playhead"));
+    editMenu->addAction(tr("Cut at &Quiet Parts"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_C), this, [this] { cutQuietParts(); })
+        ->setStatusTip(tr("Cut the stems around every stretch where they only play their noise bed, and select those pieces to review"));
+    // Jumping between cuts: only while the timeline has the focus (the arrows move through lists elsewhere).
+    auto* previousCut = editMenu->addAction(tr("Previous Cut"), this, [this] { jumpToCut(-1); });
+    auto* nextCut = editMenu->addAction(tr("Next Cut"), this, [this] { jumpToCut(+1); });
+    previousCut->setShortcut(QKeySequence(Qt::Key_Up));
+    nextCut->setShortcut(QKeySequence(Qt::Key_Down));
+    for (QAction* a : {previousCut, nextCut}) {
+        a->setShortcutContext(Qt::WidgetShortcut);
+        waveform_->addAction(a);
+    }
+    previousCut->setStatusTip(tr("Move the playhead to the previous clip edge (Up, with the timeline focused)"));
+    nextCut->setStatusTip(tr("Move the playhead to the next clip edge (Down, with the timeline focused)"));
+    editMenu->addAction(tr("Clip &Volume..."), QKeySequence(Qt::Key_G), this, [this] { editClipGain(); })
+        ->setStatusTip(tr("Set the volume of the selected clips"));
     editMenu->addSeparator();
     editMenu->addAction(tr("&Delete"), QKeySequence::Delete, this, [this] {
         if (!waveform_->selectedClips().empty()) {
@@ -734,6 +753,10 @@ void MainWindow::connectSignals()
                 ids.push_back(tracks[i].id);
         project_->splitClips(ids, frame);
     });
+    connect(project_.get(), &ProjectController::clipsToSelect, this, [this](const QStringList& ids) {
+        waveform_->selectClips(std::vector<QString>(ids.begin(), ids.end()));
+        waveform_->setFocus();
+    });
     connect(waveform_, &WaveformView::clipSelectionChanged, this, [this](int count) {
         if (count > 0)
             statusBar()->showMessage(tr("%n clip(s) selected. Delete removes them; nothing else moves. Esc deselects.", nullptr, count), 6000);
@@ -919,6 +942,7 @@ void MainWindow::refreshLanes()
             view.length = clip.length;
             view.fadeIn = clip.fadeIn;
             view.fadeOut = clip.fadeOut;
+            view.gainDb = clip.gainDb;
             view.name = QString::fromStdString(clip.name);
             if (const auto* media = model.findMedia(clip.media))
                 view.mediaRate = media->sampleRate;
@@ -1039,6 +1063,72 @@ std::vector<daw::TrackId> MainWindow::selectedTracks() const
     for (int i = std::max(0, first); first >= 0 && i <= last && static_cast<std::size_t>(i) < tracks.size(); ++i)
         out.push_back(tracks[static_cast<std::size_t>(i)].id);
     return out;
+}
+
+void MainWindow::jumpToCut(int direction)
+{
+    const auto edges = daw::clipEdges(project_->model());
+    const std::int64_t at = project_->model().playhead;
+    std::optional<std::int64_t> target;
+    if (direction > 0) {
+        const auto it = std::upper_bound(edges.begin(), edges.end(), at);
+        if (it != edges.end())
+            target = *it;
+    } else {
+        const auto it = std::lower_bound(edges.begin(), edges.end(), at);
+        if (it != edges.begin())
+            target = *std::prev(it);
+    }
+    if (target)
+        project_->seekProjectFrames(*target);
+}
+
+void MainWindow::editClipGain()
+{
+    const auto& selected = waveform_->selectedClips();
+    if (selected.empty()) {
+        statusBar()->showMessage(tr("Select one or more clips first (V, then click a clip)."), 6000);
+        return;
+    }
+    double current = 0.0;
+    for (const daw::Track& t : project_->model().tracks)
+        for (const daw::Clip& c : t.clips)
+            if (QString::fromStdString(c.id.str()) == selected.front())
+                current = c.gainDb;
+    bool ok = false;
+    const double gain = QInputDialog::getDouble(this, tr("Clip Volume"),
+                                                tr("Volume of the %n selected clip(s), in dB:", nullptr, static_cast<int>(selected.size())),
+                                                current, -60.0, 12.0, 1, &ok, Qt::WindowFlags(), 0.5);
+    if (!ok)
+        return;
+    std::vector<daw::ClipId> ids;
+    for (const QString& id : selected)
+        ids.emplace_back(id.toStdString());
+    project_->setClipGain(ids, gain);
+}
+
+void MainWindow::cutQuietParts()
+{
+    // The selected clips' tracks, or the time selection's, or every unmuted stem.
+    const auto& model = project_->model();
+    std::vector<daw::TrackId> tracks;
+    for (const QString& id : waveform_->selectedClips())
+        for (const daw::Track& t : model.tracks)
+            if (std::any_of(t.clips.begin(), t.clips.end(), [&](const daw::Clip& c) { return c.id.str() == id.toStdString(); })
+                && std::find(tracks.begin(), tracks.end(), t.id) == tracks.end())
+                tracks.push_back(t.id);
+    std::optional<daw::FrameRange> range;
+    if (tracks.empty() && timeSelection()) {
+        tracks = selectedTracks();
+        range = timeSelection();
+    }
+    if (tracks.empty())
+        tracks = daw::unmutedBleedTracks(model);
+    if (tracks.empty()) {
+        statusBar()->showMessage(tr("No unmuted audio tracks to cut."), 6000);
+        return;
+    }
+    project_->cutQuietParts(tracks, range);
 }
 
 void MainWindow::splitAtPlayhead(bool allTracks)

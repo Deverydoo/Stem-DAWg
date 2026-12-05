@@ -16,6 +16,7 @@
 #include <daw/session/BeatTimeline.h>
 #include <daw/session/MediaLoader.h>
 #include <daw/session/NoiseTools.h>
+#include <daw/session/QuietCuts.h>
 #include <daw/session/ProjectOperations.h>
 #include <daw/session/SnapshotBuilder.h>
 #include <daw/session/UndoStack.h>
@@ -797,6 +798,89 @@ void ProjectController::deleteClips(const std::vector<daw::ClipId>& clips)
     Q_EMIT projectChanged();
     Q_EMIT statusMessage(tr("Deleted %n clip(s); everything else stays where it was. Ctrl+Z brings them back.", nullptr,
                             static_cast<int>(deleted)));
+}
+
+void ProjectController::setClipGain(const std::vector<daw::ClipId>& clips, double gainDb)
+{
+    std::size_t changed = 0;
+    if (!applyEdit(tr("Clip Volume"), {}, [&](daw::ProjectModel& model) {
+            changed = daw::setClipGain(model, clips, gainDb);
+            return changed > 0;
+        }))
+        return;
+    Q_EMIT projectChanged();
+    Q_EMIT statusMessage(tr("Set %n clip(s) to %1 dB.", nullptr, static_cast<int>(changed)).arg(gainDb, 0, 'f', 1));
+}
+
+void ProjectController::cutQuietParts(const std::vector<daw::TrackId>& tracks, std::optional<daw::FrameRange> range)
+{
+    if (tracks.empty())
+        return;
+    if (isRenderRunning()) {
+        Q_EMIT statusMessage(tr("Wait for the render that is running to finish."));
+        return;
+    }
+    if (!allClipMediaLoaded()) {
+        Q_EMIT statusMessage(tr("The stems are still loading; try again in a moment."));
+        return;
+    }
+    struct Output {
+        std::vector<std::pair<daw::TrackId, std::vector<daw::FrameRange>>> found;
+        std::optional<daw::Error> error;
+    };
+    ++quietJobs_;
+    Q_EMIT statusMessage(tr("Looking for the quiet parts of %n track(s)...", nullptr, static_cast<int>(tracks.size())));
+    const daw::ProjectModel snapshot = model_;
+    const auto token = cancel_->token();
+    QPointer<ProjectController> self(this);
+    runInBackground(
+        [this, self, snapshot, tracks, range, token]() {
+            Output out;
+            for (std::size_t i = 0; i < tracks.size(); ++i) {
+                auto found = daw::findTrackQuietRanges(snapshot, pool_, tracks[i], {}, range, token);
+                if (!found) {
+                    out.error = found.error();
+                    return out;
+                }
+                out.found.emplace_back(tracks[i], std::move(found->quiet));
+                const int percent = static_cast<int>(100 * (i + 1) / tracks.size());
+                QMetaObject::invokeMethod(qApp, [self, percent] {
+                    if (self)
+                        Q_EMIT self->statusMessage(tr("Looking for the quiet parts... %1%").arg(percent));
+                });
+            }
+            return out;
+        },
+        [this](Output& out) {
+            --quietJobs_;
+            if (out.error) {
+                if (out.error->code != daw::ErrorCode::Cancelled)
+                    Q_EMIT statusMessage(tr("Cut at Quiet Parts failed: %1").arg(QString::fromStdString(out.error->message)));
+                return;
+            }
+            std::vector<daw::ClipId> quiet;
+            std::size_t stretches = 0;
+            applyEdit(tr("Cut at Quiet Parts"), {}, [&](daw::ProjectModel& model) {
+                for (const auto& [track, ranges] : out.found) {
+                    stretches += ranges.size();
+                    const auto pieces = daw::cutQuietRanges(model, track, ranges);
+                    quiet.insert(quiet.end(), pieces.begin(), pieces.end());
+                }
+                return !quiet.empty();
+            });
+            if (quiet.empty()) {
+                Q_EMIT statusMessage(tr("No quiet stretch of a second or more found."));
+                return;
+            }
+            Q_EMIT projectChanged();
+            QStringList ids;
+            for (const daw::ClipId& id : quiet)
+                ids << QString::fromStdString(id.str());
+            Q_EMIT clipsToSelect(ids);
+            Q_EMIT statusMessage(tr("Cut out %n quiet stretch(es) and selected them: listen (Up/Down jump between cuts), then Delete "
+                                    "removes them, or Esc keeps them.",
+                                    nullptr, static_cast<int>(quiet.size())));
+        });
 }
 
 void ProjectController::removeJunkStems()

@@ -9,7 +9,8 @@
 // covers the lanes the drag went over (the tracks a cut applies to).
 // Two tools: Selection (click a clip to select it, Ctrl+click to add or take
 // away; a click on the ruler seeks) and Razor (click a clip to cut it there,
-// Shift+click to cut every track). With tracked
+// Shift+click to cut every track), and Track Select Forward (click a clip to
+// select it and every clip after it on its track; Shift: on every track). With tracked
 // beats the selection's ends snap to the beats, or to bars when zoomed out;
 // Alt held while dragging selects freely. Draws from peak
 // pyramids only, so cost is independent of file length. Track headers live in
@@ -35,6 +36,7 @@ struct WaveformClip {
     std::int64_t length = 0;        // project frames
     std::int64_t fadeIn = 0;        // project frames
     std::int64_t fadeOut = 0;
+    double gainDb = 0.0;            // the clip's volume (drawn into the waveform)
     double mediaRate = 0.0;
     QString name;
 };
@@ -50,7 +52,7 @@ class WaveformView final : public QWidget {
     Q_OBJECT
 
 public:
-    enum class Tool { Select, Razor };
+    enum class Tool { Select, Razor, TrackForward };
 
     static constexpr int kRulerHeight = 40;
     static constexpr int kBarRowHeight = 20; // bars and beats above, time below
@@ -88,6 +90,8 @@ public:
     /// The selected clips' ids.
     const std::vector<QString>& selectedClips() const noexcept { return selectedClips_; }
     void clearClipSelection();
+    /// Selects these clips (ids); the time selection is cleared.
+    void selectClips(std::vector<QString> ids);
 
 Q_SIGNALS:
     void seekRequested(qint64 projectFrame);

@@ -297,6 +297,32 @@ std::size_t deleteClips(ProjectModel& model, const std::vector<ClipId>& ids, std
     return deleted;
 }
 
+std::size_t setClipGain(ProjectModel& model, const std::vector<ClipId>& ids, double gainDb)
+{
+    gainDb = std::clamp(gainDb, -60.0, 12.0);
+    std::size_t changed = 0;
+    for (Track& track : model.tracks)
+        for (Clip& clip : track.clips)
+            if (clip.gainDb != gainDb && std::find(ids.begin(), ids.end(), clip.id) != ids.end()) {
+                clip.gainDb = gainDb;
+                ++changed;
+            }
+    return changed;
+}
+
+std::vector<std::int64_t> clipEdges(const ProjectModel& model)
+{
+    std::vector<std::int64_t> edges;
+    for (const Track& track : model.tracks)
+        for (const Clip& clip : track.clips) {
+            edges.push_back(clip.timelineStart);
+            edges.push_back(clip.timelineStart + clip.length);
+        }
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    return edges;
+}
+
 std::size_t keepOnlyRange(ProjectModel& model, const std::vector<TrackId>& tracks, std::int64_t start, std::int64_t end,
                           std::int64_t fadeFrames)
 {

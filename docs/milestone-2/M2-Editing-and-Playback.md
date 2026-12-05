@@ -46,6 +46,18 @@ A stem that is mostly noise can still hold a good part. Cutting keeps that part 
 - **Time selection:** dragging still selects a stretch of time on the lanes it goes over. With no clip selected, Delete cuts that stretch out of those tracks; **Keep Only Selection** (Ctrl+Delete) removes everything outside it. A clip the cut splits becomes two clips on the same media, the second exactly where it was.
 - **Non-destructive and undoable:** every edit is one undo step; the media is never changed.
 - Clip edges show as hairlines between pieces, selected clips are outlined, and fades are drawn as ramps.
+
+### The slicing workflow
+
+Slice every quiet stretch out of every stem, keep everything in place, mix at the end. Four tools speed it up:
+
+- **Cut at Quiet Parts** (Edit menu, Ctrl+Alt+C; `session/QuietCuts`): razors the stems around every stretch where they play only their noise bed, and selects those pieces. Nothing is deleted: listen, then Delete removes them all, or Esc keeps them.
+  - Which stems: the selected clips' tracks, else the time selection's tracks (within the selection only), else every unmuted audio stem.
+  - How: each track is rendered as it sounds (clean-up and processed copies included) and measured in the stem report's 50 ms RMS frames, with the report's noise floor (the quietest tenth of the sounding frames, under -40 dBFS and at least 20 dB below the loud frames) and its "playing" line 10 dB above it (-60 dBFS for a stem without a bed). A quiet run of at least 1 s is cut, starting 250 ms after the sound stops (decays and reverb tails stay) and ending 50 ms before it starts again.
+  - On a 12-stem Suno song (13 s for all stems): the lead vocal is quiet in 19 stretches (55 % of the song), drums 8 (13 %), bass 6 (11 %), guitar 3 (4 %), a junk Woodwinds stem 95 %.
+- **Previous / Next Cut** (Up / Down, with the timeline focused): moves the playhead to the previous or next clip edge on any track, to listen to each cut.
+- **Clip Volume** (G): sets the volume of the selected clips (-60 to +12 dB), saved per clip. The clip shows its volume next to its name and its waveform is drawn at that level.
+- **Track Select Forward** tool (A): click a clip to select it and every clip after it on its track (Shift: on every track; Ctrl: add to the selection), for clearing tails and outros in one go.
 - **No clicks:** the audio fades out into the cut and back in after it over 5 ms (`kCutFadeSeconds`). Clips carry linear fades (`fadeIn`, `fadeOut`, saved in the project only when set), applied by the engine with and without a clean-up chain.
 - **The tools follow:** the stem report, bleed suppression and renders hear the cut as silence.
 
@@ -82,6 +94,7 @@ Smaller files are byte-for-byte unchanged. `WavContainer::Rf64` forces the forma
   - rename (trimming, clips following, refusals);
   - delete (shared media kept until its last clip goes);
   - the razor (`[cut]`): splits play exactly what the clip played, with no fades and nothing split at its edges; deleting a piece leaves the gap and fades only its neighbours; several tracks at once;
+  - `[quiet]`: the quiet stretches of a stem over a bed (exact frames, tails and onsets kept), within a time selection, short gaps kept, a stem without a bed (its silences, to the song's edges); the stretches cut out as clips of their own and deleted with the music staying in place; clip volume (clamped) and the clip edges;
   - cuts (`[cut]`): a split keeps both parts in place with fades at the cut, edges trim, a covered clip goes, a piece shorter than the fade takes all of it, keep-only on several tracks.
 - `daw_engine_tests` `[cut]`: clip fades sample-exact for three block sizes, with and without a clean-up chain.
 - `daw_project_tests`: clip fades round-trip; fades longer than the clip or negative are refused.

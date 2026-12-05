@@ -7,7 +7,7 @@
 //
 //   stem-report <folder | file...> [--json] [--apply-fixes] [--denoise[=dB]]
 //               [--bleed[=light|medium|strong]] [--master[=LUFS]] [--target=folder]
-//               [--out=folder]
+//               [--out=folder] [--quiet]
 //
 // --apply-fixes applies every clean-up fix the advice suggests; --denoise
 // learns each stem's noise profile, looks for hum, and switches on noise
@@ -19,6 +19,8 @@
 // --target builds a tonal-balance target from the audio files in a folder
 // (reference tracks), compares the mix with it and suggests master EQ;
 // with --apply-fixes the EQ is applied.
+// --quiet lists each stem's quiet stretches, as Cut at Quiet Parts would cut
+// them (and exits).
 // With any of them, the stems are reported again, measured after the
 // processing.
 
@@ -28,6 +30,7 @@
 #include <daw/session/MasteringTools.h>
 #include <daw/session/NoiseTools.h>
 #include <daw/session/ProjectOperations.h>
+#include <daw/session/QuietCuts.h>
 #include <daw/session/StemReport.h>
 #include <daw/session/VoiceTools.h>
 
@@ -122,6 +125,7 @@ int main(int argc, char** argv)
 {
     bool json = false;
     bool applyFixes = false;
+    bool quiet = false;
     std::optional<double> denoiseDb;
     const BleedStrength* bleed = nullptr;
     std::optional<double> masterLufs;
@@ -132,6 +136,10 @@ int main(int argc, char** argv)
         const std::string arg = argv[i];
         if (arg == "--json") {
             json = true;
+            continue;
+        }
+        if (arg == "--quiet") {
+            quiet = true;
             continue;
         }
         if (arg == "--apply-fixes") {
@@ -179,7 +187,7 @@ int main(int argc, char** argv)
         }
     }
     if (files.empty()) {
-        std::fprintf(stderr, "usage: stem-report <folder | audio files...> [--json] [--apply-fixes] [--denoise[=dB]] [--bleed[=light|medium|strong]] [--master[=LUFS]] [--target=folder] [--out=folder]\n");
+        std::fprintf(stderr, "usage: stem-report <folder | audio files...> [--json] [--apply-fixes] [--denoise[=dB]] [--bleed[=light|medium|strong]] [--master[=LUFS]] [--target=folder] [--out=folder] [--quiet]\n");
         return 2;
     }
     std::sort(files.begin(), files.end());
@@ -208,6 +216,26 @@ int main(int argc, char** argv)
         loaded.id = ref.id;
         loaded.original = *audio;
         pool.put(std::move(loaded));
+    }
+
+    if (quiet) {
+        const double rate = model.sampleRate;
+        const double song = static_cast<double>(model.contentEnd()) / rate;
+        std::printf("%-22s %6s %9s %7s %9s %8s\n", "Stem", "Bed", "Quiet <=", "Pieces", "Quiet s", "of song");
+        for (const Track& track : model.tracks) {
+            const auto found = findTrackQuietRanges(model, pool, track.id);
+            if (!found) {
+                std::fprintf(stderr, "%s: %s\n", track.name.c_str(), found.error().describe().c_str());
+                return 1;
+            }
+            double seconds = 0.0;
+            for (const FrameRange& r : found->quiet)
+                seconds += static_cast<double>(r.length()) / rate;
+            const std::string bed = found->floorDbfs ? std::to_string(static_cast<int>(std::lround(*found->floorDbfs))) : "-";
+            std::printf("%-22.22s %6s %9.1f %7zu %9.1f %7.0f%%\n", track.name.c_str(), bed.c_str(), found->thresholdDbfs,
+                        found->quiet.size(), seconds, 100.0 * seconds / song);
+        }
+        return 0;
     }
 
     auto report = analyzeStems(model, pool);

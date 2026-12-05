@@ -127,6 +127,12 @@ public:
     void splitClips(const std::vector<daw::TrackId>& tracks, std::int64_t frame);
     /// Deletes clips, leaving the gap (no ripple). One undo step.
     void deleteClips(const std::vector<daw::ClipId>& clips);
+    /// Sets the clips' volume (dB). One undo step.
+    void setClipGain(const std::vector<daw::ClipId>& clips, double gainDb);
+    /// Cut at Quiet Parts: renders each track alone in the background, razors
+    /// its clips around the quiet stretches (within `range` when given) and
+    /// asks for the quiet pieces to be selected (clipsToSelect). One undo step.
+    void cutQuietParts(const std::vector<daw::TrackId>& tracks, std::optional<daw::FrameRange> range);
     /// A/B listening: plays every track without its clean-up. Not saved; renders
     /// and the stem report always include the clean-up.
     void setCleanupBypassed(bool bypassed);
@@ -154,7 +160,7 @@ public:
     /// bleed suppression (one undo step).
     void revertProcessing(const daw::TrackId& track);
     /// A voice denoise or bleed suppression is rendering.
-    bool isRenderRunning() const noexcept { return voiceJobs_ + bleedJobs_ > 0; }
+    bool isRenderRunning() const noexcept { return voiceJobs_ + bleedJobs_ + quietJobs_ > 0; }
 
     // Export metadata.
     /// Profile assigned to new projects (does not touch the open project).
@@ -192,6 +198,8 @@ public:
     void seekProjectFrames(std::int64_t frame);
 
 Q_SIGNALS:
+    /// Clips the window should select (Cut at Quiet Parts' quiet pieces).
+    void clipsToSelect(const QStringList& clipIds);
     void projectChanged();
     void mediaChanged();
     void dirtyChanged(bool dirty);
@@ -291,6 +299,7 @@ private:
     std::shared_ptr<daw::NoteTranscriber> noteModel_; // loaded on first use
     int voiceJobs_ = 0;
     int bleedJobs_ = 0;
+    int quietJobs_ = 0;
     bool cleanupBypassed_ = false;
     bool listenRemoved_ = false;
     int pendingJobs_ = 0;

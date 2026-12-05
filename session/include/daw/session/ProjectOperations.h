@@ -65,6 +65,14 @@ std::size_t splitClips(ProjectModel& model, const std::vector<TrackId>& tracks, 
 /// does not click. Returns the number of clips deleted.
 std::size_t deleteClips(ProjectModel& model, const std::vector<ClipId>& clips, std::int64_t fadeFrames);
 
+/// Sets the volume of clips (dB, clamped to -60..+12). Returns the number
+/// of clips that changed.
+std::size_t setClipGain(ProjectModel& model, const std::vector<ClipId>& clips, double gainDb);
+
+/// Every clip edge on the tracks (starts and ends, sorted, no duplicates):
+/// where the cuts are, to jump between them.
+std::vector<std::int64_t> clipEdges(const ProjectModel& model);
+
 /// Short track names for a batch of files imported together: removes the
 /// text every name shares at the start and end, when it ends at a separator
 /// ("Song_ (Bass)", "Song_ (Drum Kit)" -> "Bass", "Drum Kit"). Names that

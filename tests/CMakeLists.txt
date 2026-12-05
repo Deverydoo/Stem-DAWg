@@ -109,6 +109,7 @@ daw_add_test(daw_integration_tests
         integration/NoiseToolsTests.cpp
         integration/VoiceToolsTests.cpp
         integration/BleedToolsTests.cpp
+        integration/QuietCutsTests.cpp
         integration/MasteringTests.cpp
         integration/DestinationTests.cpp
         integration/DrumMidiTests.cpp

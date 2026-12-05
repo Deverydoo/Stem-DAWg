@@ -403,7 +403,8 @@ void WaveformView::drawClip(QPainter& painter, const WaveformLane& lane, const W
     painter.setBrush(fill);
     painter.drawRoundedRect(clipRect, 4, 4);
     painter.setPen(label);
-    painter.drawText(clipRect.adjusted(6, 2, -4, 0), Qt::AlignLeft | Qt::AlignTop, clip.name);
+    painter.drawText(clipRect.adjusted(6, 2, -4, 0), Qt::AlignLeft | Qt::AlignTop,
+                     std::abs(clip.gainDb) < 0.05 ? clip.name : tr("%1   %2 dB").arg(clip.name).arg(clip.gainDb, 0, 'f', 1));
     // Fades: a line from the clip's bottom corner up to full level.
     painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 120), 1));
     if (clip.fadeIn > 0) {
@@ -421,6 +422,7 @@ void WaveformView::drawClip(QPainter& painter, const WaveformLane& lane, const W
     }
 
     const double mediaPerProject = clip.mediaRate / projectRate_;
+    const auto clipGain = static_cast<float>(std::pow(10.0, clip.gainDb / 20.0));
     const daw::PeakLevel& level = clip.peaks->levelForResolution(framesPerPixel_ * mediaPerProject);
     const int channels = clip.peaks->numChannels();
     const int bands = splitChannels_ ? channels : 1;
@@ -436,7 +438,9 @@ void WaveformView::drawClip(QPainter& painter, const WaveformLane& lane, const W
         const auto m1 = std::max(m0 + 1, static_cast<std::int64_t>(f1 * mediaPerProject));
         float combinedMin = 0.0f, combinedMax = 0.0f;
         for (int c = 0; c < channels; ++c) {
-            const daw::PeakBucket peak = clip.peaks->query(c, m0, m1, level);
+            daw::PeakBucket peak = clip.peaks->query(c, m0, m1, level);
+            peak.min *= clipGain;
+            peak.max *= clipGain;
             if (!splitChannels_) {
                 combinedMin = std::min(combinedMin, peak.min);
                 combinedMax = std::max(combinedMax, peak.max);
@@ -516,11 +520,17 @@ void WaveformView::clearClipSelection()
     setClipSelection({});
 }
 
+void WaveformView::selectClips(std::vector<QString> ids)
+{
+    clearSelection();
+    setClipSelection(std::move(ids));
+}
+
 void WaveformView::setTool(Tool tool)
 {
     tool_ = tool;
     setMouseTracking(tool == Tool::Razor);
-    setCursor(tool == Tool::Razor ? Qt::CrossCursor : Qt::ArrowCursor);
+    setCursor(tool == Tool::Razor ? Qt::CrossCursor : tool == Tool::TrackForward ? Qt::SizeHorCursor : Qt::ArrowCursor);
     hoverX_ = -1.0;
     update();
 }
@@ -638,6 +648,23 @@ void WaveformView::mousePressEvent(QMouseEvent* event)
         const bool all = (event->modifiers() & Qt::ShiftModifier) != 0;
         if (all || clipAt(at, frame) != nullptr)
             Q_EMIT razorRequested(at, snapped(frame, event->modifiers()), all);
+        drag_ = Drag::None;
+        return;
+    }
+    if (tool_ == Tool::TrackForward) {
+        // This clip and every clip after it, on its track (Shift: every track).
+        const int at = laneAt(pos.y());
+        const bool all = (event->modifiers() & Qt::ShiftModifier) != 0;
+        std::vector<QString> ids = (event->modifiers() & Qt::ControlModifier) ? selectedClips_ : std::vector<QString>{};
+        for (int l = 0; l < static_cast<int>(lanes_.size()); ++l) {
+            if (!all && l != at)
+                continue;
+            for (const WaveformClip& clip : lanes_[static_cast<std::size_t>(l)].clips)
+                if (clip.timelineStart + clip.length > frame && !isSelected(clip.id) && !clip.id.isEmpty())
+                    ids.push_back(clip.id);
+        }
+        clearSelection();
+        setClipSelection(std::move(ids));
         drag_ = Drag::None;
         return;
     }

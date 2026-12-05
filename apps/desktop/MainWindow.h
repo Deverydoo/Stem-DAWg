@@ -71,6 +71,9 @@ private:
     std::vector<daw::TrackId> selectedTracks() const;
     void cutSelection(bool keepOnly);
     void splitAtPlayhead(bool allTracks);
+    void jumpToCut(int direction);
+    void editClipGain();
+    void cutQuietParts();
     void analyzeEverything();
     void togglePlayPause();
     void stopAndReturnToStart();
@@ -112,6 +115,7 @@ private:
     QAction* undoAction_ = nullptr;
     QAction* selectTool_ = nullptr;
     QAction* razorTool_ = nullptr;
+    QAction* trackForwardTool_ = nullptr;
     QAction* redoAction_ = nullptr;
     LoudnessDisplay* loudness_ = nullptr;
     QLabel* timeLabel_ = nullptr;
