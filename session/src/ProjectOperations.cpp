@@ -148,6 +148,22 @@ std::vector<std::string> shortTrackNames(const std::vector<std::string>& names)
     return result;
 }
 
+std::string sharedStemName(const std::vector<std::string>& names)
+{
+    const std::vector<std::string> shortNames = shortTrackNames(names);
+    if (names.size() < 2 || shortNames == names)
+        return {};
+    // The short name sits right after the shared start.
+    const std::string& first = names.front();
+    std::size_t end = first.find(shortNames.front());
+    if (end == std::string::npos)
+        return {};
+    const auto isTrim = [](char c) { return c == ' ' || c == '(' || c == ')' || c == '[' || c == ']' || c == '_' || c == '-'; };
+    while (end > 0 && isTrim(first[end - 1]))
+        --end;
+    return first.substr(0, end);
+}
+
 bool renameTrack(ProjectModel& model, const TrackId& id, const std::string& name)
 {
     Track* track = model.findTrack(id);
@@ -172,6 +188,21 @@ bool removeTrack(ProjectModel& model, const TrackId& id)
         return false;
     model.tracks.erase(it);
     pruneUnusedMedia(model);
+    return true;
+}
+
+bool moveTrack(ProjectModel& model, const TrackId& id, std::size_t toIndex)
+{
+    const auto it = std::find_if(model.tracks.begin(), model.tracks.end(), [&](const Track& t) { return t.id == id; });
+    if (it == model.tracks.end())
+        return false;
+    const auto from = static_cast<std::size_t>(it - model.tracks.begin());
+    const std::size_t to = std::min(toIndex, model.tracks.size() - 1);
+    if (from == to)
+        return false;
+    Track track = std::move(*it);
+    model.tracks.erase(it);
+    model.tracks.insert(model.tracks.begin() + static_cast<std::ptrdiff_t>(to), std::move(track));
     return true;
 }
 

@@ -314,6 +314,8 @@ QString StemReportPanel::describeFix(const daw::StemReport& report, const daw::C
                      .arg(fix.expander->thresholdDb, 0, 'f', 0)
                      .arg(fix.expander->ratio, 0, 'g', 3)
                      .arg(fix.expander->rangeDb, 0, 'f', 0);
+    if (fix.deEsser && fix.deEsser->enabled)
+        parts << tr("de-esser above %1 kHz, up to %2 dB").arg(fix.deEsser->frequencyHz / 1000.0, 0, 'f', 1).arg(fix.deEsser->reductionDb, 0, 'f', 0);
     if (fix.transient && fix.transient->enabled)
         parts << tr("transient shaper, attack %1 dB, sustain %2 dB")
                      .arg(fix.transient->attackDb, 0, 'f', 0)

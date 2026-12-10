@@ -7,7 +7,7 @@
 //
 //   stem-report <folder | file...> [--json] [--apply-fixes] [--denoise[=dB]]
 //               [--bleed[=light|medium|strong]] [--master[=LUFS]] [--target=folder]
-//               [--out=folder] [--quiet]
+//               [--out=folder] [--render=folder] [--quiet]
 //
 // --apply-fixes applies every clean-up fix the advice suggests; --denoise
 // learns each stem's noise profile, looks for hum, and switches on noise
@@ -19,6 +19,8 @@
 // --target builds a tonal-balance target from the audio files in a folder
 // (reference tracks), compares the mix with it and suggests master EQ;
 // with --apply-fixes the EQ is applied.
+// --render writes each stem as it sounds after the processing (its clean-up
+// chain and processed copies, unity gain) to a folder as 32-bit float WAV.
 // --quiet lists each stem's quiet stretches, as Cut at Quiet Parts would cut
 // them (and exits).
 // With any of them, the stems are reported again, measured after the
@@ -31,6 +33,7 @@
 #include <daw/session/NoiseTools.h>
 #include <daw/session/ProjectOperations.h>
 #include <daw/session/QuietCuts.h>
+#include <daw/session/Renderer.h>
 #include <daw/session/StemReport.h>
 #include <daw/session/VoiceTools.h>
 
@@ -131,6 +134,7 @@ int main(int argc, char** argv)
     std::optional<double> masterLufs;
     std::optional<fs::path> targetDir;
     std::optional<fs::path> out;
+    std::optional<fs::path> renderDir;
     std::vector<fs::path> files;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -172,6 +176,10 @@ int main(int argc, char** argv)
             masterLufs = arg.size() > 9 ? std::atof(arg.c_str() + 9) : -14.0;
             continue;
         }
+        if (arg.rfind("--render=", 0) == 0) {
+            renderDir = utf8ToPath(arg.substr(9));
+            continue;
+        }
         if (arg.rfind("--out=", 0) == 0) {
             out = utf8ToPath(arg.substr(6));
             continue;
@@ -187,7 +195,7 @@ int main(int argc, char** argv)
         }
     }
     if (files.empty()) {
-        std::fprintf(stderr, "usage: stem-report <folder | audio files...> [--json] [--apply-fixes] [--denoise[=dB]] [--bleed[=light|medium|strong]] [--master[=LUFS]] [--target=folder] [--out=folder] [--quiet]\n");
+        std::fprintf(stderr, "usage: stem-report <folder | audio files...> [--json] [--apply-fixes] [--denoise[=dB]] [--bleed[=light|medium|strong]] [--master[=LUFS]] [--target=folder] [--out=folder] [--render=folder] [--quiet]\n");
         return 2;
     }
     std::sort(files.begin(), files.end());
@@ -375,6 +383,22 @@ int main(int argc, char** argv)
             model.masterGainDb = match->masterGainDb;
             model.master = applyLoudnessMatch(master, *match, *masterLufs);
             ++changed;
+        }
+        if (renderDir) {
+            std::error_code ec;
+            fs::create_directories(*renderDir, ec);
+            for (const Track& track : model.tracks) {
+                auto rendered = renderTrackAlone(model, pool, track.id);
+                if (!rendered) {
+                    std::fprintf(stderr, "%s: %s\n", track.name.c_str(), rendered.error().describe().c_str());
+                    return 1;
+                }
+                const fs::path file = *renderDir / utf8ToPath(track.name + ".wav");
+                if (auto written = writeWavFile(file, *rendered->audio, WavSampleFormat::Float32); !written) {
+                    std::fprintf(stderr, "%s: %s\n", pathToUtf8(file).c_str(), written.error().describe().c_str());
+                    return 1;
+                }
+            }
         }
         auto cleaned = analyzeStems(model, pool);
         if (!cleaned) {

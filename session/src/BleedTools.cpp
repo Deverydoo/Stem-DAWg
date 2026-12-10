@@ -217,7 +217,13 @@ Result<std::vector<BleedTrackOutcome>> suppressBleed(const fs::path& projectRoot
         }
 
     BleedSuppressor suppressor(static_cast<int>(parts.size()));
-    suppressor.setParams({strength.exponent, strength.reductionDb});
+    BleedParams params;
+    params.exponent = strength.exponent;
+    params.reductionDb = strength.reductionDb;
+    params.lowEndBins = static_cast<int>(std::ceil(kBleedLowEndHz * BleedSuppressor::kFftSize / engineRate));
+    params.lowEndExponent = strength.lowEndExponent;
+    params.lowEndReductionDb = strength.lowEndReductionDb;
+    suppressor.setParams(params);
     detail::BlockWorkers workers(parts.size());
     const std::int64_t total = spanEnd - spanStart + latency;
     const std::int64_t blocks = (total + block - 1) / block;

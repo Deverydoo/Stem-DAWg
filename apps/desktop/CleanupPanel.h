@@ -4,8 +4,8 @@
 #pragma once
 
 // Editor for one track's clean-up chain (DC removal, high-pass, hum removal,
-// stereo repair, noise reduction, harshness and shimmer control, expander,
-// transient shaper).
+// stereo repair, noise reduction, harshness and shimmer control, de-esser,
+// expander, transient shaper).
 // Edits apply live: every change is reported through cleanupEdited and the
 // ProjectController pushes it to the engine. The panel never owns the
 // settings; setTracks() refreshes it from the project.
@@ -122,6 +122,10 @@ private:
     QGroupBox* resonance_ = nullptr;
     QDoubleSpinBox* harsh_ = nullptr;
     QDoubleSpinBox* shimmer_ = nullptr;
+    QGroupBox* deEsser_ = nullptr;
+    QDoubleSpinBox* deEssHz_ = nullptr;
+    QDoubleSpinBox* deEssThreshold_ = nullptr;
+    QDoubleSpinBox* deEssReduction_ = nullptr;
     QGroupBox* transient_ = nullptr;
     QDoubleSpinBox* attack_ = nullptr;
     QDoubleSpinBox* sustain_ = nullptr;

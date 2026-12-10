@@ -79,6 +79,11 @@ std::vector<std::int64_t> clipEdges(const ProjectModel& model);
 /// share nothing, or would become empty, are returned unchanged.
 std::vector<std::string> shortTrackNames(const std::vector<std::string>& names);
 
+/// The song name a batch of stems shares: the text shortTrackNames removes
+/// from the start, trimmed ("Song_ (Bass)", "Song_ (Drums)" -> "Song").
+/// Empty for a single file or names that share nothing.
+std::string sharedStemName(const std::vector<std::string>& names);
+
 /// Renames a track (surrounding white space removed). Clips named after the
 /// track follow the new name. Returns false when the name is empty, unchanged
 /// or the track does not exist.
@@ -88,6 +93,11 @@ bool renameTrack(ProjectModel& model, const TrackId& track, const std::string& n
 /// analysis records; the files stay on disk, so an undo can bring them back.
 /// Returns false when the track does not exist.
 bool removeTrack(ProjectModel& model, const TrackId& track);
+
+/// Moves a track to position `toIndex` (0-based, clamped to the last), the
+/// others keeping their order. Returns false when the track is unknown or
+/// already there.
+bool moveTrack(ProjectModel& model, const TrackId& track, std::size_t toIndex);
 
 /// Drops media no clip plays (keeping the sources of processed media that
 /// clips do play) and their analysis records. Files stay on disk.

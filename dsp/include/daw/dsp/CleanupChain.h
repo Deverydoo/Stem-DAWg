@@ -5,11 +5,11 @@
 
 // Per-track clean-up: DC removal -> Butterworth high-pass -> stereo imager
 // (mono bass, width) -> hum notches -> spectral stage (noise reduction,
-// harshness and shimmer control, phase alignment) -> downward expander ->
-// transient shaper.
+// harshness and shimmer control, phase alignment) -> de-esser -> downward
+// expander -> transient shaper.
 //
-// The spectral stage works on overlapping FFT frames and the expander looks
-// ahead (it measures the signal kLookaheadSeconds before it is heard, so it is
+// The spectral stage works on overlapping FFT frames and the expander (and the
+// de-esser and transient shaper with it) looks ahead (it measures the signal kLookaheadSeconds before it is heard, so it is
 // fully open when a note starts). The chain therefore delays its output by a
 // fixed latency() frames, whichever stages are on. The engine hides this by
 // reading the track's audio latency() frames early (stems are random access),
@@ -22,6 +22,7 @@
 // allocate, lock or block.
 
 #include <daw/dsp/Biquad.h>
+#include <daw/dsp/DeEsser.h>
 #include <daw/dsp/SpectralDenoiser.h>
 #include <daw/dsp/Stereo.h>
 #include <daw/dsp/TransientShaper.h>
@@ -58,12 +59,16 @@ struct CleanupParams {
     float stereoMonoBelowHz = 120.0f;
     float stereoWidth = 1.0f;        // side gain, 0 .. 2
     bool stereoPhaseAlign = false;
+    bool deEss = false;
+    float deEssHz = 5500.0f;
+    float deEssThresholdDb = 6.0f; // above the voice's usual brightness
+    float deEssReductionDb = 6.0f; // maximum cut of the band
     const float* noiseProfile = nullptr; // SpectralDenoiser::kBins powers for this rate, owned by the snapshot
     bool listenRemoved = false;          // output what the chain removes instead of the result
 
     bool active() const noexcept
     {
-        return dcRemoval || highPass || hum || denoise || expander || transient || resonance || stereo;
+        return dcRemoval || highPass || hum || denoise || expander || transient || resonance || stereo || deEss;
     }
     /// True when the spectral stage runs (noise reduction, resonance suppression or phase alignment).
     bool spectral() const noexcept { return denoise || resonance || (stereo && stereoPhaseAlign); }
@@ -108,6 +113,8 @@ public:
 
     /// Expander gain applied to the last output sample, in dB (<= 0).
     float currentGainDb() const noexcept { return static_cast<float>(gainDb_); }
+    /// De-esser reduction applied to the last output sample, in dB (<= 0).
+    float deEssGainDb() const noexcept { return deEsser_.currentGainDb(); }
     /// Lowest expander gain since the last call, in dB (<= 0), for a gain-reduction meter.
     float takeMinGainDb() noexcept
     {
@@ -161,8 +168,9 @@ private:
 
     StereoImager imager_;
 
-    // Transient shaper, looking ahead as far as the expander.
+    // Transient shaper and de-esser, looking ahead as far as the expander.
     TransientShaper shaper_;
+    DeEsser deEsser_;
 
     // Expander lookahead delay line, interleaved stereo.
     std::vector<float> delay_;

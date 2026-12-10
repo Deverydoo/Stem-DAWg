@@ -90,6 +90,21 @@ struct TrackStemReport {
     double activeFraction = 0.0;      // fraction of the song where the stem plays
     double silentFraction = 0.0;      // fraction that is exact digital silence
     std::optional<double> noiseFloorDbfs; // RMS of the bed between notes; empty when the stem never rests
+    // Share of the sounding 50 ms frames within 6 dB of the expander threshold
+    // the report would suggest (the bed + 10 dB). High when the "bed" is the
+    // stem's own quiet playing: an expander there would chop the music.
+    double bedEdgeFraction = 0.0;
+    // Share of the playing frames where the low end (below kLowEndHz) carries
+    // at least a quarter of the frame's energy. A stem that is not a low-end
+    // part but has such bursts carries another stem's bass or kick.
+    double lowBurstFraction = 0.0;
+    // Share of the playing frames where the de-esser at its default settings
+    // (dsp/DeEsser) would turn the high end down by kSibilantCutDb or more: how
+    // often an "s" rises well above the voice's usual brightness.
+    double sibilantFraction = 0.0;
+    // The cut the de-esser would make in the most sibilant 2 % of the playing
+    // frames, dB (positive): how far the strongest "s" sounds rise.
+    double sibilanceDb = 0.0;
     std::int64_t sourceOvers = 0;     // full-scale samples in the source media (clipped renders)
     double dcOffset = 0.0;            // mean of the mid signal
     std::optional<double> stereoCorrelation; // empty when one side is silent
@@ -149,6 +164,7 @@ struct CleanupFix {
     std::optional<TransientSettings> transient;
     std::optional<ResonanceSettings> resonance;
     std::optional<StereoSettings> stereo;
+    std::optional<DeEsserSettings> deEsser;
 
     TrackCleanup applyTo(TrackCleanup cleanup) const;
     friend bool operator==(const CleanupFix&, const CleanupFix&) = default;
@@ -223,8 +239,12 @@ struct KeptStemCleanup {
 /// The first part of Clean Up Kept Stems: mutes the junk stems, then applies
 /// every fix the advice suggests to the tracks still playing (not muted, by
 /// the user or just now). Bleed suppression on the same tracks follows
-/// (unmutedBleedTracks), rendered in the background.
-KeptStemCleanup cleanUpKeptStems(ProjectModel& model, const StemReport& report);
+/// (unmutedBleedTracks), rendered in the background. With `lowEndByBleed`
+/// (bleed suppression will run) the fixed high-passes for a doubled or leaked
+/// bass line are left out: bleed suppression hands the low end to the stem
+/// that owns it moment by moment, where a high-pass would also empty the low
+/// end of the parts where that stem carries the bass alone.
+KeptStemCleanup cleanUpKeptStems(ProjectModel& model, const StemReport& report, bool lowEndByBleed = false);
 
 /// Short summary of a chain, e.g. "HP 120 Hz 24 dB/oct, expander -44 dB, DC"; empty when it has no stages.
 std::string describeCleanup(const TrackCleanup& cleanup);

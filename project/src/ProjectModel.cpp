@@ -62,6 +62,10 @@ void TrackCleanup::clamp() noexcept
                                 defaults.transient.sustainDb);
     resonance.harshDb = limit(resonance.harshDb, 0.0, ResonanceSettings::kMaxDb, defaults.resonance.harshDb);
     resonance.shimmerDb = limit(resonance.shimmerDb, 0.0, ResonanceSettings::kMaxDb, defaults.resonance.shimmerDb);
+    deEsser.frequencyHz = limit(deEsser.frequencyHz, DeEsserSettings::kMinHz, DeEsserSettings::kMaxHz,
+                                defaults.deEsser.frequencyHz);
+    deEsser.thresholdDb = limit(deEsser.thresholdDb, 0.0, 20.0, defaults.deEsser.thresholdDb);
+    deEsser.reductionDb = limit(deEsser.reductionDb, 0.0, DeEsserSettings::kMaxDb, defaults.deEsser.reductionDb);
     stereo.monoBelowHz = limit(stereo.monoBelowHz, StereoSettings::kMinHz, StereoSettings::kMaxHz, defaults.stereo.monoBelowHz);
     stereo.widthPercent = limit(stereo.widthPercent, 0.0, StereoSettings::kMaxWidthPercent, defaults.stereo.widthPercent);
     hum.frequencyHz = limit(hum.frequencyHz, 45.0, 65.0, defaults.hum.frequencyHz);

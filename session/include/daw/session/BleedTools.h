@@ -42,12 +42,20 @@ struct BleedStrength {
     const char* name;
     float exponent;    // mask sharpening power
     float reductionDb; // the most any bin is turned down
+    // Below kBleedLowEndHz the low end is handed out one step more decisively
+    // (see BleedParams): it then does the job of a high-pass on a doubled bass
+    // line only while the bass plays, so the song keeps its low end where one
+    // stem carries it alone (a Suno break where the Bass stem stops).
+    float lowEndExponent;
+    float lowEndReductionDb;
 };
 
+inline constexpr double kBleedLowEndHz = 120.0;
+
 inline constexpr BleedStrength kBleedStrengths[3] = {
-    {"Light", 1.5f, 12.0f},
-    {"Medium", 2.0f, 18.0f},
-    {"Strong", 3.0f, 24.0f},
+    {"Light", 1.5f, 12.0f, 2.5f, 18.0f},
+    {"Medium", 2.0f, 18.0f, 3.0f, 24.0f},
+    {"Strong", 3.0f, 24.0f, 4.0f, 30.0f},
 };
 
 /// The strength whose reduction limit is nearest `reductionDb`.

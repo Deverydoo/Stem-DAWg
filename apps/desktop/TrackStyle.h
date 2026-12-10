@@ -11,8 +11,11 @@
 #include <QString>
 
 #include <array>
+#include <cstdint>
 
-inline QColor trackColor(const QString& name, int index)
+/// A track's colour, from its name: by instrument keyword, else a palette
+/// colour picked from the name itself, so it stays when tracks are reordered.
+inline QColor trackColor(const QString& name)
 {
     struct Rule {
         const char* keyword;
@@ -41,5 +44,10 @@ inline QColor trackColor(const QString& name, int index)
         QColor(0x2f, 0x7e, 0xd8), QColor(0xd0, 0x2f, 0x78), QColor(0x2e, 0xa8, 0x5a), QColor(0xe0, 0x7b, 0x2c),
         QColor(0x8e, 0x5c, 0xd6), QColor(0x3f, 0x9a, 0x8c), QColor(0xc9, 0xa2, 0x27), QColor(0x6b, 0x7d, 0x99),
     }};
-    return palette[static_cast<std::size_t>(index) % palette.size()];
+    std::uint32_t hash = 2166136261u; // FNV-1a: the same on every run
+    for (const QChar c : lower) {
+        hash ^= c.unicode();
+        hash *= 16777619u;
+    }
+    return palette[hash % palette.size()];
 }

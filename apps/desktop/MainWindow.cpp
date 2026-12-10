@@ -273,7 +273,7 @@ void MainWindow::buildUi()
     auto* analyze = transport->addAction(tr("Analyze"));
     analyze->setToolTip(helpTip(tr("Analyze"),
                                 tr("Builds the stem report: loudness, noise beds, shared low end and bleed between stems, with advice.\n"
-                                   "Also measures each file in detail (Analysis Log tab) and marks drum hits in yellow.\n"
+                                   "Also measures each file in detail (Analysis Log tab) and marks its hits as small yellow ticks along the bottom of its lane.\n"
                                    "Runs on its own after importing. Analysis never changes the audio.")));
 
     bypassCleanup_ = new QAction(tr("Bypass Clean-up"), this);
@@ -726,14 +726,16 @@ void MainWindow::connectSignals()
                                      .arg(escaped.join(QStringLiteral(", ")))
                                      .arg(-worstDb, 0, 'f', 1));
     });
-    connect(project_.get(), &ProjectController::voiceLossWarning, this, [this](const QString& name, double voiceChangeDb) {
-        QMessageBox::warning(this, tr("Voice denoise"),
-                             tr("<p>The voice model also turned the loudest parts of <b>%1</b> down by %2 dB.</p>"
-                                "<p>It is made for speech and can take a sung or heavily effected voice for noise. "
-                                "Listen to the track: if the voice suffers, click <b>Original</b> (or Ctrl+Z) and use "
-                                "<b>Noise reduction</b> instead, or try a gentler reduction.</p>")
-                                 .arg(name.toHtmlEscaped())
-                                 .arg(-voiceChangeDb, 0, 'f', 1));
+    connect(project_.get(), &ProjectController::voiceDenoiseRefused, this, [this](const QString& name, double voiceChangeDb) {
+        QMessageBox::information(this, tr("Voice denoise"),
+                                 tr("<p>Voice denoise left <b>%1</b> as it was.</p>"
+                                    "<p>The voice model would have turned the voice itself down by %2 dB. It is made for "
+                                    "speech and takes a sung voice for noise: what it leaves sounds hollow and whistly, "
+                                    "like sine waves.</p>"
+                                    "<p>For a sung vocal stem, bleed suppression removes the other instruments' leakage, "
+                                    "and <b>Noise reduction</b> (Learn Noise) removes a steady hiss.</p>")
+                                     .arg(name.toHtmlEscaped())
+                                     .arg(-voiceChangeDb, 0, 'f', 1));
     });
     connect(waveform_, &WaveformView::selectionChanged, this, [this](qint64 start, qint64 end) {
         cleanupPanel_->setSelectionActive(end > start);
@@ -793,6 +795,8 @@ void MainWindow::connectSignals()
     });
     connect(trackPanel_, &TrackPanel::cleanupRequested, this, [this](const QString& id) { showCleanupPanel(id); });
     connect(trackPanel_, &TrackPanel::renameRequested, this, &MainWindow::renameTrackDialog);
+    connect(trackPanel_, &TrackPanel::moveRequested, this,
+            [this](const QString& id, int toIndex) { project_->moveTrack(daw::TrackId(id.toStdString()), toIndex); });
     connect(trackPanel_, &TrackPanel::drumsToMidiRequested, this,
             [this](const QString& id, int grid) { project_->drumsToMidi(daw::TrackId(id.toStdString()), grid); });
     connect(trackPanel_, &TrackPanel::notesToMidiRequested, this,
@@ -835,8 +839,7 @@ void MainWindow::connectSignals()
         else
             analysisView_->appendPlainText(text);
     });
-    connect(project_.get(), &ProjectController::markersChanged, this,
-            [this] { waveform_->setMarkers(project_->markers()); });
+    connect(project_.get(), &ProjectController::markersChanged, this, &MainWindow::refreshMarkers);
 }
 
 void MainWindow::startAi()
@@ -924,6 +927,19 @@ void MainWindow::onTick()
     }
 }
 
+void MainWindow::refreshMarkers()
+{
+    const auto& tracks = project_->model().tracks;
+    std::vector<std::pair<int, std::int64_t>> markers;
+    markers.reserve(project_->markers().size());
+    for (const auto& marker : project_->markers()) {
+        const auto it = std::find_if(tracks.begin(), tracks.end(), [&](const daw::Track& t) { return t.id == marker.track; });
+        if (it != tracks.end())
+            markers.emplace_back(static_cast<int>(it - tracks.begin()), marker.frame);
+    }
+    waveform_->setMarkers(std::move(markers));
+}
+
 void MainWindow::refreshLanes()
 {
     const auto& model = project_->model();
@@ -932,7 +948,7 @@ void MainWindow::refreshLanes()
         const auto& track = model.tracks[i];
         WaveformLane lane;
         lane.name = QString::fromStdString(track.name);
-        lane.color = trackColor(lane.name, static_cast<int>(i));
+        lane.color = trackColor(lane.name);
         lane.audible = model.isAudible(track);
         for (const auto& clip : track.clips) {
             WaveformClip view;
@@ -954,6 +970,7 @@ void MainWindow::refreshLanes()
     }
     waveform_->setTimeline(model.sampleRate, model.tempo);
     waveform_->setLanes(std::move(lanes));
+    refreshMarkers();
     // Tracked beats: the median tempo, marked as following the song.
     trackPanel_->setTopText(daw::followsTrackedBeats(model.tempo)
                                 ? tr("~%1 BPM   %2/%3   tracked").arg(model.tempo.bpm, 0, 'f', 1).arg(model.tempo.numerator).arg(model.tempo.denominator)
@@ -973,7 +990,7 @@ void MainWindow::refreshMixer()
         state.id = QString::fromStdString(track.id.str());
         state.name = QString::fromStdString(track.name);
         state.number = static_cast<int>(i) + 1;
-        state.color = trackColor(state.name, static_cast<int>(i));
+        state.color = trackColor(state.name);
         state.gainDb = track.gainDb;
         state.pan = track.pan;
         state.muted = track.muted;
@@ -1015,7 +1032,7 @@ void MainWindow::refreshCleanupPanel()
         CleanupTrackInfo info;
         info.id = QString::fromStdString(track.id.str());
         info.name = QString::fromStdString(track.name);
-        info.color = trackColor(info.name, static_cast<int>(i));
+        info.color = trackColor(info.name);
         info.cleanup = track.cleanup;
         if (const auto voice = daw::trackVoiceDenoise(project_->model(), track.id))
             info.voiceDenoiseDb = voice->amountDb;
@@ -1186,7 +1203,7 @@ void MainWindow::refreshStemReport()
     std::vector<QColor> colors;
     if (report != nullptr)
         for (std::size_t i = 0; i < report->tracks.size(); ++i)
-            colors.push_back(trackColor(QString::fromStdString(report->tracks[i].name), static_cast<int>(i)));
+            colors.push_back(trackColor(QString::fromStdString(report->tracks[i].name)));
     stemPanel_->setReport(report, colors, project_->isStemReportStale(), project_->isStemReportRunning());
     refreshCleanupPanel();
 }
@@ -1435,7 +1452,12 @@ void MainWindow::exportMixDialog()
     input.formatIndex = settings.value(QStringLiteral("export/format"), 0).toInt();
     input.destinationIndex = settings.value(QStringLiteral("export/destination"), 0).toInt();
     input.projectRate = model.sampleRate;
-    input.suggestedDirectory = settings.value(QStringLiteral("export/lastDir")).toString();
+    // Next to the stems when their folder is known, else where the last export went.
+    const QString stemsFolder = QString::fromStdString(model.sourceFolder);
+    if (!stemsFolder.isEmpty() && QFileInfo(stemsFolder).isDir())
+        input.suggestedDirectory = stemsFolder;
+    else
+        input.suggestedDirectory = settings.value(QStringLiteral("export/lastDir")).toString();
     if (input.suggestedDirectory.isEmpty() && !project_->isUntitled())
         input.suggestedDirectory = QString::fromStdString(daw::pathToUtf8(project_->root() / "Exports"));
 

@@ -42,6 +42,13 @@ namespace daw {
 struct BleedParams {
     float exponent = 2.0f;     // p: 1 = off, 1.5 light, 2 medium, 3 strong
     float reductionDb = 18.0f; // the most any bin of a stem is turned down
+    // The low end (bins below lowEndBins) can be handed out more decisively:
+    // in each frame it goes to the stems that own it there, so a bass line
+    // doubled in another stem leaves that stem while the bass plays, and
+    // stays where that stem carries it alone. 0 = the values above.
+    int lowEndBins = 0;
+    float lowEndExponent = 0.0f;
+    float lowEndReductionDb = 0.0f;
 };
 
 class BleedSuppressor {
@@ -97,6 +104,7 @@ private:
     Fft fft_;
     BleedParams params_;
     float floorGain_ = 0.125f;
+    float lowFloorGain_ = 0.125f;
     std::vector<float> window_;
     std::vector<Stem> stems_;
     std::vector<float> share_; // numStems, per bin

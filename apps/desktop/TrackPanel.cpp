@@ -7,7 +7,10 @@
 
 #include <daw/project/ProjectModel.h>
 
+#include <QApplication>
 #include <QContextMenuEvent>
+#include <QCursor>
+#include <QKeyEvent>
 #include <QGuiApplication>
 #include <QMenu>
 #include <QHBoxLayout>
@@ -21,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <unordered_map>
 
@@ -400,6 +404,11 @@ void TrackHeader::contextMenuEvent(QContextMenuEvent* event)
     notes->addAction(tr("As Played"), this, [this] { Q_EMIT notesToMidiRequested(0); })->setToolTip(notesTip);
     notes->addAction(tr("Quantise to 1/16 Notes"), this, [this] { Q_EMIT notesToMidiRequested(16); })->setToolTip(notesTip);
     menu.addSeparator();
+    menu.addAction(tr("Move Up"), this, [this] { Q_EMIT moveRequested(-1); });
+    menu.addAction(tr("Move Down"), this, [this] { Q_EMIT moveRequested(1); });
+    menu.addAction(tr("Move to Top"), this, [this] { Q_EMIT moveRequested(std::numeric_limits<int>::min()); });
+    menu.addAction(tr("Move to Bottom"), this, [this] { Q_EMIT moveRequested(std::numeric_limits<int>::max()); });
+    menu.addSeparator();
     menu.addAction(tr("Delete Track"), this, &TrackHeader::deleteRequested);
     menu.exec(event->globalPos());
 }
@@ -410,6 +419,60 @@ void TrackHeader::mouseDoubleClickEvent(QMouseEvent* event)
         Q_EMIT renameRequested();
     else
         QWidget::mouseDoubleClickEvent(event);
+}
+
+void TrackHeader::mousePressEvent(QMouseEvent* event)
+{
+    // The header's background, number and name are its handle: drag to reorder.
+    if (event->button() == Qt::LeftButton) {
+        pressed_ = true;
+        dragging_ = false;
+        pressPos_ = event->position().toPoint();
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void TrackHeader::mouseMoveEvent(QMouseEvent* event)
+{
+    if (!pressed_)
+        return QWidget::mouseMoveEvent(event);
+    const QPoint pos = event->position().toPoint();
+    if (!dragging_ && (pos - pressPos_).manhattanLength() < QApplication::startDragDistance())
+        return;
+    if (!dragging_) {
+        dragging_ = true;
+        grabKeyboard(); // Esc cancels
+        setCursor(Qt::ClosedHandCursor);
+    }
+    Q_EMIT dragMoved(mapToParent(pos).y());
+}
+
+void TrackHeader::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (event->button() != Qt::LeftButton || !pressed_)
+        return QWidget::mouseReleaseEvent(event);
+    pressed_ = false;
+    if (dragging_) {
+        dragging_ = false;
+        releaseKeyboard();
+        unsetCursor();
+        Q_EMIT dragFinished(false);
+    }
+}
+
+void TrackHeader::keyPressEvent(QKeyEvent* event)
+{
+    if (dragging_ && event->key() == Qt::Key_Escape) {
+        dragging_ = false;
+        pressed_ = false;
+        releaseKeyboard();
+        unsetCursor();
+        Q_EMIT dragFinished(true);
+        return;
+    }
+    QWidget::keyPressEvent(event);
 }
 
 void TrackHeader::updateNameText()
@@ -452,6 +515,9 @@ TrackPanel::TrackPanel(int rulerHeight, QWidget* parent) : QWidget(parent)
     top_->setToolTip(helpTip(tr("Tempo and time signature"),
                              tr("Used for the bar.beat position display. Automatic tempo detection is planned.")));
     lanes_ = new QWidget(this);
+    dropLine_ = new QWidget(lanes_);
+    dropLine_->setStyleSheet(QStringLiteral("background: #f0a030;"));
+    dropLine_->hide();
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -491,6 +557,34 @@ void TrackPanel::setTracks(const std::vector<TrackHeaderState>& tracks)
             connect(header, &TrackHeader::notesToMidiRequested, this, [this, id](int grid) { Q_EMIT notesToMidiRequested(id, grid); });
             connect(header, &TrackHeader::renameRequested, this, [this, id] { Q_EMIT renameRequested(id); });
             connect(header, &TrackHeader::deleteRequested, this, [this, id] { Q_EMIT deleteRequested(id); });
+            connect(header, &TrackHeader::moveRequested, this, [this, id](int steps) {
+                const int from = indexOf(id);
+                if (from < 0)
+                    return;
+                const int last = static_cast<int>(headers_.size()) - 1;
+                const int to = steps == std::numeric_limits<int>::min()   ? 0
+                               : steps == std::numeric_limits<int>::max() ? last
+                                                                          : std::clamp(from + steps, 0, last);
+                if (to != from)
+                    Q_EMIT moveRequested(id, to);
+            });
+            connect(header, &TrackHeader::dragMoved, this, [this](int y) {
+                const int slot = dropSlot(y);
+                dropLine_->setGeometry(0, slot * laneHeight_ - scrollY_ - 1, width(), 3);
+                dropLine_->raise();
+                dropLine_->show();
+            });
+            connect(header, &TrackHeader::dragFinished, this, [this, id](bool cancelled) {
+                const QPoint at = lanes_->mapFromGlobal(QCursor::pos());
+                dropLine_->hide();
+                const int from = indexOf(id);
+                if (cancelled || from < 0)
+                    return;
+                const int slot = dropSlot(at.y());
+                const int to = slot > from ? slot - 1 : slot;
+                if (to != from)
+                    Q_EMIT moveRequested(id, to);
+            });
             header->show();
         }
         header->setState(state);
@@ -515,6 +609,22 @@ void TrackPanel::layoutHeaders()
 {
     for (std::size_t i = 0; i < headers_.size(); ++i)
         headers_[i]->setGeometry(0, static_cast<int>(i) * laneHeight_ - scrollY_, width(), laneHeight_);
+}
+
+int TrackPanel::indexOf(const QString& trackId) const
+{
+    for (std::size_t i = 0; i < headers_.size(); ++i)
+        if (headers_[i]->trackId() == trackId)
+            return static_cast<int>(i);
+    return -1;
+}
+
+int TrackPanel::dropSlot(int y) const
+{
+    const int count = static_cast<int>(headers_.size());
+    if (laneHeight_ <= 0)
+        return 0;
+    return std::clamp((y + scrollY_ + laneHeight_ / 2) / laneHeight_, 0, count);
 }
 
 void TrackPanel::resizeEvent(QResizeEvent* event)

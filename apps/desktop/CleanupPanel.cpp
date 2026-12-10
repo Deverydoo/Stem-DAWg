@@ -113,7 +113,8 @@ CleanupPanel::CleanupPanel(QWidget* parent) : QWidget(parent)
                                                        "fans, traffic, keyboards, room tone, even noise that keeps changing.\n"
                                                        "It renders a cleaned copy of the recording, which the track then plays;\n"
                                                        "the original stays in the project (Original switches back).\n"
-                                                       "Made for speech: a sung voice can be taken for noise.")));
+                                                       "Made for speech: it takes a sung voice for noise, so when the\n"
+                                                       "voice itself would drop by more than 3 dB the track is left as it was.")));
     voiceState_ = new QLabel(voice_);
     voiceState_->setWordWrap(true);
     voiceState_->setStyleSheet(QStringLiteral("color: #9a9da5;"));
@@ -363,6 +364,38 @@ CleanupPanel::CleanupPanel(QWidget* parent) : QWidget(parent)
     rsForm->addRow(tr("2-6 kHz"), harsh_);
     rsForm->addRow(tr("8-17 kHz"), shimmer_);
 
+    // De-esser.
+    deEsser_ = new QGroupBox(tr("De-esser"), this);
+    deEsser_->setCheckable(true);
+    deEsser_->setToolTip(helpTip(tr("De-esser"), tr("Turns the high end of a voice down while an \"s\", \"sh\" or \"t\" pushes it up,\n"
+                                                    "and leaves the rest of the voice alone. It compares each moment with the\n"
+                                                    "voice's own usual brightness, so a bright voice is not dulled throughout.\n"
+                                                    "Listen to removed (Clean-up menu) plays exactly what it takes out.")));
+    const auto deEssBox = [this](double lo, double hi, double step, int decimals, const QString& suffix, const QString& title,
+                                 const QString& help) {
+        auto* box = new QDoubleSpinBox(deEsser_);
+        box->setRange(lo, hi);
+        box->setDecimals(decimals);
+        box->setSingleStep(step);
+        box->setSuffix(suffix);
+        box->setKeyboardTracking(false);
+        box->setToolTip(helpTip(title, help));
+        return box;
+    };
+    deEssHz_ = deEssBox(daw::DeEsserSettings::kMinHz, daw::DeEsserSettings::kMaxHz, 250.0, 0, tr(" Hz"), tr("Frequency"),
+                        tr("The band above this is turned down. 5500 Hz suits most voices; lower it\n"
+                           "(4000-5000 Hz) for a deep voice's \"sh\", raise it (7000 Hz+) for a thin, hissy \"s\"."));
+    deEssThreshold_ = deEssBox(0.0, 20.0, 1.0, 1, tr(" dB"), tr("Threshold"),
+                               tr("How far above the voice's usual brightness an \"s\" may rise before it is turned\n"
+                                  "down. Lower catches more (and softer) sibilants; 6 dB suits most AI vocals."));
+    deEssReduction_ = deEssBox(0.0, daw::DeEsserSettings::kMaxDb, 1.0, 1, tr(" dB"), tr("Reduction"),
+                               tr("The most the band is turned down. 6 dB tames harsh sibilants; much more\n"
+                                  "can make the singer sound lisping."));
+    auto* deForm = new QFormLayout(deEsser_);
+    deForm->addRow(tr("Frequency"), deEssHz_);
+    deForm->addRow(tr("Threshold"), deEssThreshold_);
+    deForm->addRow(tr("Reduction"), deEssReduction_);
+
     // Transient shaper.
     transient_ = new QGroupBox(tr("Transients"), this);
     transient_->setCheckable(true);
@@ -416,6 +449,7 @@ CleanupPanel::CleanupPanel(QWidget* parent) : QWidget(parent)
     editorLayout->addWidget(hum_);
     editorLayout->addWidget(denoise_);
     editorLayout->addWidget(resonance_);
+    editorLayout->addWidget(deEsser_);
     editorLayout->addWidget(expander_);
     editorLayout->addWidget(transient_);
     editorLayout->addWidget(hint);
@@ -444,6 +478,7 @@ CleanupPanel::CleanupPanel(QWidget* parent) : QWidget(parent)
     connect(monoBass_, &QCheckBox::toggled, this, &CleanupPanel::edited);
     connect(phaseAlign_, &QCheckBox::toggled, this, &CleanupPanel::edited);
     connect(resonance_, &QGroupBox::toggled, this, &CleanupPanel::edited);
+    connect(deEsser_, &QGroupBox::toggled, this, &CleanupPanel::edited);
     connect(transient_, &QGroupBox::toggled, this, &CleanupPanel::edited);
     connect(hum_, &QGroupBox::toggled, this, &CleanupPanel::edited);
     connect(denoise_, &QGroupBox::toggled, this, &CleanupPanel::edited);
@@ -494,7 +529,8 @@ CleanupPanel::CleanupPanel(QWidget* parent) : QWidget(parent)
             Q_EMIT revertRequested(info->id);
     });
     connect(hpSlope_, &QComboBox::currentIndexChanged, this, &CleanupPanel::edited);
-    for (QDoubleSpinBox* box : {hpFrequency_, threshold_, ratio_, range_, release_, monoBelow_, width_, harsh_, shimmer_, attack_, sustain_})
+    for (QDoubleSpinBox* box : {hpFrequency_, threshold_, ratio_, range_, release_, monoBelow_, width_, harsh_, shimmer_, deEssHz_,
+                                deEssThreshold_, deEssReduction_, attack_, sustain_})
         connect(box, &QDoubleSpinBox::valueChanged, this, &CleanupPanel::edited);
     connect(hpSlider_, &QSlider::valueChanged, this, [this](int position) {
         if (updating_)
@@ -601,7 +637,7 @@ void CleanupPanel::showCurrent()
     const QSignalBlocker b1(bypass_), b2(dc_), b3(highPass_), b4(expander_), b5(hpSlope_), b6(hpFrequency_), b7(threshold_),
         b8(ratio_), b9(range_), b10(release_), b11(hum_), b12(humMains_), b13(humHarmonics_), b14(denoise_), b15(reduction_),
         b16(sensitivity_), b17(transient_), b18(attack_), b19(sustain_), b20(resonance_), b21(harsh_), b22(shimmer_), b23(stereo_), b24(monoBass_),
-        b25(monoBelow_), b26(width_), b27(phaseAlign_);
+        b25(monoBelow_), b26(width_), b27(phaseAlign_), b28(deEsser_), b29(deEssHz_), b30(deEssThreshold_), b31(deEssReduction_);
     hum_->setChecked(c.hum.enabled);
     humMains_->setCurrentIndex(c.hum.frequencyHz < 55.0 ? 0 : 1);
     humHarmonics_->setValue(c.hum.harmonics);
@@ -667,12 +703,16 @@ void CleanupPanel::showCurrent()
     resonance_->setChecked(c.resonance.enabled);
     harsh_->setValue(c.resonance.harshDb);
     shimmer_->setValue(c.resonance.shimmerDb);
+    deEsser_->setChecked(c.deEsser.enabled);
+    deEssHz_->setValue(c.deEsser.frequencyHz);
+    deEssThreshold_->setValue(c.deEsser.thresholdDb);
+    deEssReduction_->setValue(c.deEsser.reductionDb);
     transient_->setChecked(c.transient.enabled);
     attack_->setValue(c.transient.attackDb);
     sustain_->setValue(c.transient.sustainDb);
     updating_ = false;
 
-    for (QWidget* w : std::initializer_list<QWidget*>{dc_, highPass_, stereo_, hum_, denoise_, resonance_, expander_, transient_})
+    for (QWidget* w : std::initializer_list<QWidget*>{dc_, highPass_, stereo_, hum_, denoise_, resonance_, deEsser_, expander_, transient_})
         w->setEnabled(!c.bypassed);
     detectHum_->setEnabled(true); // see keepActionsEnabled in the constructor
     learn_->setEnabled(true);
@@ -708,6 +748,10 @@ daw::TrackCleanup CleanupPanel::readControls() const
     c.resonance.enabled = resonance_->isChecked();
     c.resonance.harshDb = harsh_->value();
     c.resonance.shimmerDb = shimmer_->value();
+    c.deEsser.enabled = deEsser_->isChecked();
+    c.deEsser.frequencyHz = deEssHz_->value();
+    c.deEsser.thresholdDb = deEssThreshold_->value();
+    c.deEsser.reductionDb = deEssReduction_->value();
     c.transient.enabled = transient_->isChecked();
     c.transient.attackDb = attack_->value();
     c.transient.sustainDb = sustain_->value();

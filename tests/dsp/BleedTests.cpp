@@ -148,6 +148,44 @@ TEST_CASE("Bleed is turned down by the reduction limit, a stem's own sound is ke
     }
 }
 
+TEST_CASE("The low end is handed out more decisively, the rest as before", "[dsp][bleed]")
+{
+    // Stem A plays a 60 Hz bass line and a 1 kHz tone; stem B holds a -12 dB
+    // copy of both (a doubled bass line and some bleed).
+    const std::size_t frames = 32 * static_cast<std::size_t>(kHop);
+    const Signal a = add(sine(frames, 60.0, 0.4), sine(frames, 1000.0, 0.4));
+    const Signal b = add(sine(frames, 60.0, 0.1), sine(frames, 1000.0, 0.1));
+    const auto gains = [&](const BleedParams& params) {
+        BleedSuppressor suppressor(2);
+        suppressor.setParams(params);
+        for (std::size_t start = 0; start + 4 * kHop <= frames; start += 4 * kHop) {
+            suppressor.analyse(0, a.data() + start, nullptr, 4);
+            suppressor.analyse(1, b.data() + start, nullptr, 4);
+            suppressor.computeGains();
+        }
+        return std::pair{suppressor.lastGain(1, 60 * N / 48000 + 1), suppressor.lastGain(1, 1000 * N / 48000)};
+    };
+    BleedParams medium;
+    const auto [lowBefore, highBefore] = gains(medium);
+    BleedParams decisive = medium;
+    decisive.lowEndBins = 6; // 120 Hz at 48 kHz
+    decisive.lowEndExponent = 3.0f;
+    decisive.lowEndReductionDb = 24.0f;
+    const auto [lowAfter, highAfter] = gains(decisive);
+    CHECK(db(lowBefore) == Approx(-10.6).margin(1.0)); // shares 0.8 / 0.2: 0.2 / 0.68
+    CHECK(db(lowAfter) == Approx(-22.3).margin(1.0));  // 0.04 / 0.52
+    CHECK(highAfter == Approx(highBefore));
+    // The stem that owns the bass keeps it.
+    BleedSuppressor owner(2);
+    owner.setParams(decisive);
+    for (std::size_t start = 0; start + 4 * kHop <= frames; start += 4 * kHop) {
+        owner.analyse(0, a.data() + start, nullptr, 4);
+        owner.analyse(1, b.data() + start, nullptr, 4);
+        owner.computeGains();
+    }
+    CHECK(owner.lastGain(0, 60 * N / 48000 + 1) == Approx(1.0f));
+}
+
 TEST_CASE("Bleed suppression does not depend on the block size", "[dsp][bleed]")
 {
     const std::size_t frames = 64 * static_cast<std::size_t>(kHop);

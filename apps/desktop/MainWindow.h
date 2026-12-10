@@ -59,6 +59,7 @@ private:
 
     void onTick();
     void refreshLanes();
+    void refreshMarkers();
     void refreshMixer();
     void refreshStemReport();
     void refreshCleanupPanel();

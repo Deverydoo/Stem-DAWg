@@ -110,6 +110,11 @@ Q_SIGNALS:
     void cleanupRequested();
     void renameRequested();
     void deleteRequested();
+    /// Move Up / Down / to Top / to Bottom: -1, +1, INT_MIN, INT_MAX.
+    void moveRequested(int steps);
+    /// Dragging the header to reorder: the pointer's y in the parent, and the release.
+    void dragMoved(int parentY);
+    void dragFinished(bool cancelled);
     /// `grid`: notes per whole note to quantise to; 0 = as played.
     void drumsToMidiRequested(int grid);
     void notesToMidiRequested(int grid);
@@ -118,10 +123,18 @@ protected:
     void paintEvent(class QPaintEvent* event) override;
     void contextMenuEvent(class QContextMenuEvent* event) override;
     void mouseDoubleClickEvent(class QMouseEvent* event) override;
+    void mousePressEvent(class QMouseEvent* event) override;
+    void mouseMoveEvent(class QMouseEvent* event) override;
+    void mouseReleaseEvent(class QMouseEvent* event) override;
+    void keyPressEvent(class QKeyEvent* event) override;
     void resizeEvent(class QResizeEvent* event) override;
 
 private:
     void updateNameText();
+
+    QPoint pressPos_;
+    bool pressed_ = false;
+    bool dragging_ = false;
 
     TrackHeaderState state_;
     QLabel* number_ = nullptr;
@@ -155,6 +168,8 @@ Q_SIGNALS:
     void cleanupRequested(const QString& trackId);
     void renameRequested(const QString& trackId);
     void deleteRequested(const QString& trackId);
+    /// Reorder: move the track to `toIndex` in the track list.
+    void moveRequested(const QString& trackId, int toIndex);
     void drumsToMidiRequested(const QString& trackId, int grid);
     void notesToMidiRequested(const QString& trackId, int grid);
     void scrollRequested(int angleDelta);
@@ -165,8 +180,11 @@ protected:
 
 private:
     void layoutHeaders();
+    int indexOf(const QString& trackId) const;
+    int dropSlot(int y) const; // 0..count: the gap a header dropped at `y` goes into
 
     QLabel* top_ = nullptr;
+    QWidget* dropLine_ = nullptr;
     QWidget* lanes_ = nullptr;
     std::vector<TrackHeader*> headers_; // display order
     int laneHeight_ = 80;

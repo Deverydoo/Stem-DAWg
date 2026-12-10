@@ -37,6 +37,7 @@ void CleanupChain::prepare(double sampleRate)
     attackCoeff_ = timeCoeff(kAttackMs, sampleRate_);
     holdFrames_ = static_cast<int>(std::lround(kHoldMs * 0.001 * sampleRate_));
     shaper_.prepare(sampleRate_, lookahead_);
+    deEsser_.prepare(sampleRate_, lookahead_);
     imager_.prepare(sampleRate_);
     CleanupParams params = params_;
     params.noiseProfile = nullptr; // owned by a snapshot that may be gone; the next setParams brings it back
@@ -84,6 +85,7 @@ void CleanupChain::setParams(const CleanupParams& params) noexcept
     // math is skipped there (most of the time while music plays).
     openPower_ = std::pow(10.0, (static_cast<double>(params.thresholdDb) + kKneeDb / 2.0) / 10.0);
     shaper_.setParams({params.transientAttackDb, params.transientSustainDb});
+    deEsser_.setParams({params.deEssHz, params.deEssThresholdDb, params.deEssReductionDb});
 }
 
 void CleanupChain::reset() noexcept
@@ -101,6 +103,7 @@ void CleanupChain::reset() noexcept
     std::fill(delay_.begin(), delay_.end(), 0.0f);
     delayPos_ = 0;
     shaper_.reset();
+    deEsser_.reset();
     imager_.reset();
     hum_.reset();
     denoiser_.reset();
@@ -199,10 +202,11 @@ void CleanupChain::processChunk(float* left, float* right, int numFrames) noexce
         }
     }
 
-    // Expander and transient shaper (gains from the undelayed signal) and the
-    // lookahead delay.
+    // De-esser, expander and transient shaper (gains from the undelayed
+    // signal) and the lookahead delay.
     const bool expand = params_.expander;
     const bool shape = params_.transient;
+    const bool deEss = params_.deEss;
     const double threshold = params_.thresholdDb;
     const double ratio = params_.ratio;
     const double range = params_.rangeDb;
@@ -239,13 +243,18 @@ void CleanupChain::processChunk(float* left, float* right, int numFrames) noexce
             gain_ = std::pow(10.0, gainDb_ / 20.0);
         }
 
-        // The shaper measures this sample and returns the gain for the one
-        // leaving the delay line.
+        // The shaper and the de-esser measure this sample and return the
+        // gains for the one leaving the delay line.
         const TransientShaper::Gains shaped = shaper_.process(l, r, shape);
+        const bool deEssing = deEss || deEsser_.busy();
+        if (deEssing)
+            deEsser_.detect(l, r, deEss);
 
         float* slot = delay + 2 * delayPos_;
         const float g = static_cast<float>(gain_);
         float outL = slot[0], outR = slot[1];
+        if (deEssing)
+            deEsser_.apply(outL, outR);
         shaper_.apply(outL, outR, shaped);
         left[i] = outL * g;
         right[i] = outR * g;

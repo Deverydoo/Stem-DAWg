@@ -60,6 +60,10 @@ CleanupParams cleanupParams(const TrackCleanup& cleanup) noexcept
     p.stereoMonoBelowHz = static_cast<float>(c.stereo.monoBelowHz);
     p.stereoWidth = static_cast<float>(c.stereo.widthPercent / 100.0);
     p.stereoPhaseAlign = c.stereo.phaseAlign;
+    p.deEss = c.deEsser.enabled;
+    p.deEssHz = static_cast<float>(c.deEsser.frequencyHz);
+    p.deEssThresholdDb = static_cast<float>(c.deEsser.thresholdDb);
+    p.deEssReductionDb = static_cast<float>(c.deEsser.reductionDb);
     return p;
 }
 

@@ -15,6 +15,7 @@ daw_add_module(dsp
         src/CleanupChain.cpp
         src/ResonanceSuppressor.cpp
         src/TransientShaper.cpp
+        src/DeEsser.cpp
         src/SpectralDenoiser.cpp
         src/Stereo.cpp
         src/DeepFilterDsp.cpp

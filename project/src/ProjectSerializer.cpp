@@ -90,7 +90,12 @@ json cleanupToJson(const TrackCleanup& c)
               {"monoBass", c.stereo.monoBass},
               {"monoBelowHz", c.stereo.monoBelowHz},
               {"widthPercent", c.stereo.widthPercent},
-              {"phaseAlign", c.stereo.phaseAlign}}}};
+              {"phaseAlign", c.stereo.phaseAlign}}},
+            {"deEsser",
+             {{"enabled", c.deEsser.enabled},
+              {"frequencyHz", c.deEsser.frequencyHz},
+              {"thresholdDb", c.deEsser.thresholdDb},
+              {"reductionDb", c.deEsser.reductionDb}}}};
 }
 
 // Missing or malformed values fall back to the defaults and numbers are clamped.
@@ -215,6 +220,12 @@ TrackCleanup cleanupFromJson(const json& j)
         c.resonance.harshDb = number(*rs, "harshDb", c.resonance.harshDb);
         c.resonance.shimmerDb = number(*rs, "shimmerDb", c.resonance.shimmerDb);
     }
+    if (const auto de = j.find("deEsser"); de != j.end() && de->is_object()) {
+        c.deEsser.enabled = flag(*de, "enabled", c.deEsser.enabled);
+        c.deEsser.frequencyHz = number(*de, "frequencyHz", c.deEsser.frequencyHz);
+        c.deEsser.thresholdDb = number(*de, "thresholdDb", c.deEsser.thresholdDb);
+        c.deEsser.reductionDb = number(*de, "reductionDb", c.deEsser.reductionDb);
+    }
     if (const auto st = j.find("stereo"); st != j.end() && st->is_object()) {
         c.stereo.enabled = flag(*st, "enabled", c.stereo.enabled);
         c.stereo.monoBass = flag(*st, "monoBass", c.stereo.monoBass);
@@ -284,6 +295,8 @@ json projectToJson(const ProjectModel& model)
     }
     if (!model.profileId.empty() || !model.release.empty())
         doc["release"] = {{"profileId", model.profileId}, {"fields", metadataToJson(model.release)}};
+    if (!model.sourceFolder.empty())
+        doc["sourceFolder"] = model.sourceFolder;
 
     json media = json::array();
     for (const MediaRef& m : model.media) {
@@ -384,6 +397,7 @@ Result<ProjectModel> projectFromJson(json doc, const MigrationRegistry& migratio
         const json release = doc.value("release", json::object());
         model.profileId = release.value("profileId", std::string());
         model.release = metadataFromJson(release.value("fields", json::object()));
+        model.sourceFolder = doc.value("sourceFolder", std::string());
 
         for (const json& m : doc.value("media", json::array())) {
             MediaRef ref;

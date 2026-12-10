@@ -312,3 +312,44 @@ Below 120 Hz the report's low-pass meets the mono-bass high-pass at the same fre
 - Serialization round trip and clamping, and the snapshot carrying the settings to the engine.
 
 With stereo repair, M4 is complete. Mastering (M5) is next.
+
+---
+
+## 5. De-esser (`dsp/DeEsser`, stem report "sibilance"), added after M5
+
+### What is sibilant about AI vocals
+
+Suno vocal stems are bright throughout: in a typical 5 ms of one lead vocal, 30 % of the sound lies above 5.5 kHz. A de-esser with a fixed threshold on the high band's share would cut that voice nearly all the time (85 % of its sounding time at a 25 % share). What stands out to the ear is the "s", "sh" and "t" sounds rising far above that brightness.
+
+### The detector
+
+The de-esser measures each moment against the voice's own usual brightness. The ratio r of the power above the split frequency to the power below it (4th-order Butterworth high- and low-pass, 2 ms detector) is compared with its own average over 2 s while the voice sounds. Above that average plus the threshold (default 6 dB), the high end is turned down by the excess, at most the reduction (default 6 dB). That holds the sibilant at the threshold. Every 16 samples the detector decides; the gain closes within 1 ms, holds for the chain's 5 ms lookahead, and opens over 40 ms.
+
+The cut is a high shelf (RBJ, Q 1/√2) at the split frequency (default 5.5 kHz) whose gain follows the detector: half the cut at the split, the whole cut from about an octave above. At 0 dB the shelf is skipped, so the chain is exact. The detector reads the newest sample and the shelf applies to the sample leaving the lookahead delay, so the band is already down when the "s" starts. The stage adds no latency.
+
+### In the stem report
+
+The report runs the detector over every stem (with 24 dB of measuring room) and records `sibilanceDb`: the de-esser's mean cut in the most sibilant 2 % of the playing 50 ms frames. On 35 Suno songs, audible vocal stems measured 9 to 19 dB (median 14), and other stems mostly under 7 dB. Pick noise, hi-hats and hiss score too, so the advice only considers stems named for a voice (vocal, voice, vox, choir and so on). It suggests the de-esser at its defaults when `sibilanceDb` is 12 dB or more on an audible stem that does not already use one.
+
+### What did not work, and why
+
+| Tried | What happened |
+|---|---|
+| A fixed threshold on the high band's share | Bright AI voices sit above any useful threshold most of the time; it dulled the whole voice. |
+| Detecting with a complementary split (x − low-pass) | The "high band" kept a large part of the vowel's 2–4 kHz harmonics (the low-pass's phase shift), so an "s" barely changed the ratio: −2 dB cuts where −12 dB were due. |
+| Cutting with a complementary crossfade ((1 − g)·low-pass + g·x) | Exact at g = 1, but a 4th-order split leaves a deep notch at the split frequency for g between, and a 2nd-order one cut the band above too gently. |
+| Share of sibilant frames as the report's measure | Every voice has consonants: vocal stems ran a smooth 8–25 %, with no step between harsh and smooth. The depth of the strongest sibilants separates them. |
+
+### Measured
+
+On one song's Vocals and Backing Vocals, applied through `stem-report --apply-fixes --render`: in the most sibilant 5 % of 20 ms frames the band above 6 kHz drops 5.2 dB while 200 Hz–5 kHz changes by 0.4 dB; in the other frames the band above 6 kHz changes by 1.4–1.7 dB and the rest not at all. Overall each loudness fifth of the stems changes by 0.0–0.4 dB.
+
+### Tests
+
+- `daw_dsp_tests` `[deesser]`:
+  - a bright voice without sibilants comes out within −60 dB of the chain without the stage;
+  - an "s" 30 dB above the voice's air is cut above 5.5 kHz by the set reduction (6 and 12 dB, within 1.5 dB), the vowel under it keeps its level, nothing changes before it or half a second after, and its first 2 ms are already down;
+  - an "s" under the threshold passes within 1.5 dB;
+  - no allocation, and switching off in the middle of an "s" glides back without a jump.
+- `daw_integration_tests` `[deesser]`: the report flags a voice with sharp "s" sounds, not a smooth voice or a guitar with the same sound; applying the fix lowers its `sibilanceDb` by more than 4 dB and the advice goes away.
+- Serialization round trip and clamping.

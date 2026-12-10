@@ -158,9 +158,9 @@ void WaveformView::setPlayhead(std::int64_t projectFrame)
     update();
 }
 
-void WaveformView::setMarkers(std::vector<std::int64_t> projectFrames)
+void WaveformView::setMarkers(std::vector<std::pair<int, std::int64_t>> markers)
 {
-    markers_ = std::move(projectFrames);
+    markers_ = std::move(markers);
     update();
 }
 
@@ -259,16 +259,20 @@ void WaveformView::paintEvent(QPaintEvent*)
         painter.drawLine(laneRect.bottomLeft(), laneRect.bottomRight());
     }
 
-    // Analysis markers (transient candidates).
     const int lanesBottom = std::min(height(), kRulerHeight + static_cast<int>(lanes_.size()) * lane - scrollY_);
     drawBarLines(painter, lanesBottom);
     drawSelection(painter, lanesBottom);
     drawRazorHover(painter, lanesBottom);
+    // Analysis markers (drum-hit candidates): short ticks along the bottom of
+    // their own lane, so a project of many stems is not covered in lines.
     painter.setPen(QPen(kMarker, 1));
-    for (std::int64_t marker : markers_) {
-        const double x = xForFrame(static_cast<double>(marker));
-        if (x >= 0.0 && x <= width())
-            painter.drawLine(QPointF(x, kRulerHeight), QPointF(x, lanesBottom));
+    constexpr int kTick = 6;
+    for (const auto& [laneIndex, frame] : markers_) {
+        const double x = xForFrame(static_cast<double>(frame));
+        if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes_.size()) || x < 0.0 || x > waveformWidth())
+            continue;
+        const int bottom = kRulerHeight + (laneIndex + 1) * lane - scrollY_ - 1;
+        painter.drawLine(QPointF(x, bottom - kTick), QPointF(x, bottom));
     }
     painter.restore();
 

@@ -41,6 +41,10 @@ void BleedSuppressor::setParams(const BleedParams& params) noexcept
     params_ = params;
     params_.exponent = std::clamp(params.exponent, 1.0f, 4.0f);
     floorGain_ = std::pow(10.0f, -std::max(0.0f, params.reductionDb) / 20.0f);
+    params_.lowEndBins = std::clamp(params.lowEndBins, 0, kBins);
+    params_.lowEndExponent = params.lowEndExponent > 0.0f ? std::clamp(params.lowEndExponent, 1.0f, 5.0f) : params_.exponent;
+    params_.lowEndReductionDb = params.lowEndReductionDb > 0.0f ? params.lowEndReductionDb : params_.reductionDb;
+    lowFloorGain_ = std::pow(10.0f, -std::max(0.0f, params_.lowEndReductionDb) / 20.0f);
 }
 
 void BleedSuppressor::reset() noexcept
@@ -95,12 +99,17 @@ void BleedSuppressor::analyse(int stem, const float* left, const float* right, i
 void BleedSuppressor::computeGains() noexcept
 {
     const int hops = stems_.front().hops;
-    const float p = params_.exponent;
     const std::size_t count = stems_.size();
     // m^p and m^(p-1) for the common strengths without std::pow.
-    const int mode = p == 1.0f ? 0 : p == 2.0f ? 2 : p == 3.0f ? 3 : p == 1.5f ? 15 : -1;
+    const auto modeFor = [](float p) { return p == 1.0f ? 0 : p == 2.0f ? 2 : p == 3.0f ? 3 : p == 1.5f ? 15 : -1; };
+    const int highMode = modeFor(params_.exponent);
+    const int lowMode = modeFor(params_.lowEndExponent);
     for (int i = 1; i <= hops; ++i) {
         for (int k = 0; k < kBins; ++k) {
+            const bool low = k < params_.lowEndBins;
+            const int mode = low ? lowMode : highMode;
+            const float p = low ? params_.lowEndExponent : params_.exponent;
+            const float floorGain = low ? lowFloorGain_ : floorGain_;
             float total = 0.0f;
             for (std::size_t n = 0; n < count; ++n) {
                 const float* a = stems_[n].amplitude.data() + k;
@@ -128,7 +137,7 @@ void BleedSuppressor::computeGains() noexcept
                 sum += pm1 * m;      // m^p
             }
             for (std::size_t n = 0; n < count; ++n)
-                stems_[n].gains[at] = std::clamp(share_[n] / sum, floorGain_, 1.0f);
+                stems_[n].gains[at] = std::clamp(share_[n] / sum, floorGain, 1.0f);
         }
     }
 }

@@ -344,6 +344,32 @@ TEST_CASE("Solo is exclusive by default; additive solo keeps the others", "[sess
     CHECK_FALSE(setTrackSolo(model, TrackId::generate(), true, true));
 }
 
+TEST_CASE("Tracks move up and down, the others keeping their order", "[session][tracks]")
+{
+    ProjectModel model = makeEmptyProject("move");
+    for (const char* name : {"A", "B", "C", "D"}) {
+        MediaRef media{MediaId::generate(), name, std::string(name) + ".wav", MediaStorage::Copied, 48000.0, 2, 48000, 1};
+        addMediaAsNewTrack(model, media, 0);
+        model.tracks.back().name = name;
+    }
+    const auto order = [&] {
+        std::string s;
+        for (const Track& t : model.tracks)
+            s += t.name;
+        return s;
+    };
+    const TrackId a = model.tracks[0].id, d = model.tracks[3].id;
+    CHECK(moveTrack(model, a, 2));
+    CHECK(order() == "BCAD");
+    CHECK(moveTrack(model, d, 0));
+    CHECK(order() == "DBCA");
+    CHECK(moveTrack(model, d, 99)); // clamped to the bottom
+    CHECK(order() == "BCAD");
+    CHECK_FALSE(moveTrack(model, d, 3)); // already there
+    CHECK_FALSE(moveTrack(model, TrackId::generate(), 0));
+    CHECK(model.tracks[2].clips.size() == 1); // clips travel with their track
+}
+
 TEST_CASE("Batch imports get short track names", "[session][import]")
 {
     using Names = std::vector<std::string>;
@@ -357,6 +383,12 @@ TEST_CASE("Batch imports get short track names", "[session][import]")
     // Would become empty: unchanged.
     CHECK(shortTrackNames({"Song (Bass)", "Song (Bass)"}) == Names{"Song (Bass)", "Song (Bass)"});
     CHECK(shortTrackNames({"Only One (Bass)"}) == Names{"Only One (Bass)"});
+
+    // The song name the stems share, for an untitled project.
+    CHECK(sharedStemName({"Night Drive_ (Backing Vocals)", "Night Drive_ (Bass)"}) == "Night Drive");
+    CHECK(sharedStemName({"Song - Bass", "Song - Drums"}) == "Song");
+    CHECK(sharedStemName({"0 Lead Vocals", "1 Backing Vocals"}).empty());
+    CHECK(sharedStemName({"Only One (Bass)"}).empty());
 }
 
 TEST_CASE("MIDI files import as stereo media and render through the SoundFont when loaded", "[session][midi]")

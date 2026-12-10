@@ -410,6 +410,104 @@ TEST_CASE("Clean Up Kept Stems mutes the junk and fixes only the stems still pla
     CHECK(removeTracks(f.model, report, junkStems(report)) == 0);
 }
 
+/// A sung vowel (harmonics of 220 Hz up to 4 kHz) with breathy air 30 dB
+/// under it, and every second a 150 ms "s": loud air above ~6 kHz.
+std::shared_ptr<AudioAsset> sibilantVoice(bool sibilants)
+{
+    const auto frames = static_cast<std::int64_t>(kSeconds * kRate);
+    auto asset = AudioAsset::create(2, frames, kRate);
+    std::mt19937 rng(11);
+    std::normal_distribution<float> noise(0.0f, 1.0f);
+    double p1 = 0.0, p2 = 0.0;
+    for (std::int64_t i = 0; i < frames; ++i) {
+        const double t = static_cast<double>(i) / kRate;
+        double vowel = 0.0;
+        for (int k = 1; 220.0 * k < 4000.0; ++k)
+            vowel += 0.1 / k * std::sin(2.0 * std::numbers::pi * 220.0 * k * t);
+        const double n = noise(rng);
+        const double d1 = n - p1;
+        p1 = n;
+        const double air = d1 - p2; // two first differences: mostly high band
+        p2 = d1;
+        const bool s = sibilants && std::fmod(t, 1.0) >= 0.5 && std::fmod(t, 1.0) < 0.65;
+        const double sample = vowel + air * 0.025 * (s ? 1.0 : 0.03);
+        for (int c = 0; c < 2; ++c)
+            asset->channels[static_cast<std::size_t>(c)][static_cast<std::size_t>(i)] = static_cast<float>(sample);
+    }
+    return asset;
+}
+
+TEST_CASE("Advice rules: a voice with sharp s sounds gets the de-esser", "[session][stems][deesser]")
+{
+    Fixture f;
+    f.model.sampleRate = kRate;
+    const std::size_t lead = f.add("Lead Vocals", sibilantVoice(true));
+    const std::size_t smooth = f.add("Backing Vocals", sibilantVoice(false));
+    const std::size_t guitar = f.add("Guitar", sibilantVoice(true)); // same sound, not a voice
+    auto report = analyzeStems(f.model, f.pool);
+    REQUIRE(report.ok());
+    CHECK(report->tracks[lead].sibilanceDb >= 12.0);
+    CHECK(report->tracks[smooth].sibilanceDb < 6.0);
+    const auto sibilance = [&](const StemReport& r, std::size_t track) {
+        return std::find_if(r.advice.begin(), r.advice.end(),
+                            [&](const StemAdvice& a) { return a.code == "sibilance" && a.track == track; });
+    };
+    const auto it = sibilance(*report, lead);
+    REQUIRE(it != report->advice.end());
+    REQUIRE(it->fixes.size() == 1);
+    REQUIRE(it->fixes[0].deEsser);
+    CHECK(it->fixes[0].deEsser->enabled);
+    CHECK(sibilance(*report, smooth) == report->advice.end());
+    CHECK(sibilance(*report, guitar) == report->advice.end());
+
+    // Applied, the s sounds come down and the advice goes away.
+    CHECK(applyCleanupFixes(f.model, *report, it->fixes) == 1);
+    CHECK(f.model.tracks[lead].cleanup.deEsser.enabled);
+    auto again = analyzeStems(f.model, f.pool);
+    REQUIRE(again.ok());
+    CHECK(again->tracks[lead].sibilanceDb < report->tracks[lead].sibilanceDb - 4.0);
+    CHECK(sibilance(*again, lead) == again->advice.end());
+}
+
+TEST_CASE("Clean Up Kept Stems leaves the low end to bleed suppression when it follows", "[session][stems][cleanup]")
+{
+    Fixture f;
+    f.model.sampleRate = kRate;
+    const std::size_t bass = f.add("Bass", gatedBass(0.5f, 0.0f));
+    const std::size_t synthTrack = f.add("Synth", gatedBass(0.3f, 0.0f));
+    const std::size_t guitar = f.add("Guitar", synth(0.1f));
+    StemReport report;
+    for (const Track& t : f.model.tracks) {
+        TrackStemReport r;
+        r.track = t.id;
+        r.name = t.name;
+        report.tracks.push_back(r);
+    }
+    HighPassSettings hp;
+    hp.enabled = true;
+    hp.frequencyHz = 120.0;
+    ExpanderSettings expander;
+    expander.enabled = true;
+    expander.thresholdDb = -40.0;
+    StemAdvice shared{.severity = AdviceSeverity::Suggestion, .code = "shared-low-end", .track = synthTrack};
+    shared.fixes = {{.track = synthTrack, .highPass = hp}};
+    StemAdvice bursts{.severity = AdviceSeverity::Suggestion, .code = "low-end-bursts", .track = guitar};
+    bursts.fixes = {{.track = guitar, .highPass = hp}};
+    StemAdvice bed{.severity = AdviceSeverity::Suggestion, .code = "noise-bed", .track = bass};
+    bed.fixes = {{.track = bass, .expander = expander}};
+    report.advice = {shared, bursts, bed};
+
+    ProjectModel withBleed = f.model;
+    CHECK(cleanUpKeptStems(withBleed, report, true).fixed == 1);
+    CHECK(withBleed.tracks[bass].cleanup.expander.enabled);
+    CHECK_FALSE(withBleed.tracks[synthTrack].cleanup.highPass.enabled);
+    CHECK_FALSE(withBleed.tracks[guitar].cleanup.highPass.enabled);
+    // Without bleed suppression the high-passes are the only fix for the low end.
+    CHECK(cleanUpKeptStems(f.model, report).fixed == 3);
+    CHECK(f.model.tracks[synthTrack].cleanup.highPass.enabled);
+    CHECK(f.model.tracks[guitar].cleanup.highPass.enabled);
+}
+
 TEST_CASE("Advice rules: a stem that is part of another stem's part", "[session][stems][junk]")
 {
     StemReport report;
@@ -487,6 +585,73 @@ TEST_CASE("Advice rules: a small low-end stem and Suno's Other stem", "[session]
     report.advice = adviseStems(report);
     REQUIRE(findAdvice(report, "mix-ceiling") != nullptr);
     CHECK(findAdvice(report, "mix-ceiling")->severity == AdviceSeverity::Suggestion);
+}
+
+TEST_CASE("Advice rules: no expander on a stem's own quiet playing; leaked bass bursts get a high-pass",
+          "[session][stems][cleanup]")
+{
+    StemReport report;
+    report.mix.integratedLufs = -14.0;
+    report.mix.truePeakDbtp = -3.0;
+    auto stem = [](const char* name, double share, double lowEnd, double bursts) {
+        TrackStemReport t;
+        t.name = name;
+        t.loudness.integratedLufs = -20.0;
+        t.levelShare = share;
+        t.lowEndShare = lowEnd;
+        t.lowBurstFraction = bursts;
+        t.activeFraction = 0.7;
+        return t;
+    };
+    report.tracks = {stem("Bass", 0.3, 0.8, 0.8), stem("Guitar", 0.2, 0.02, 0.01), stem("Vocals", 0.2, 0.003, 0.001),
+                     stem("Synth", 0.2, 0.2, 0.1)};
+    report.tracks[3].noiseFloorDbfs = -44.0;
+    report.tracks[3].bedEdgeFraction = 0.55; // half its music sits around the threshold
+    for (std::size_t a = 0; a < report.tracks.size(); ++a)
+        for (std::size_t b = a + 1; b < report.tracks.size(); ++b)
+            report.pairs.push_back({a, b, {}});
+    report.advice = adviseStems(report);
+
+    CHECK(findAdvice(report, "noise-bed", 3) == nullptr);
+    const auto* bursts = findAdvice(report, "low-end-bursts", 1);
+    REQUIRE(bursts != nullptr);
+    CHECK(bursts->otherTrack == 0u);
+    REQUIRE(bursts->fixes.size() == 1);
+    CHECK(bursts->fixes[0].highPass->enabled);
+    CHECK(bursts->fixes[0].highPass->frequencyHz == 100.0);
+    const HighPassSettings cut = bursts->fixes[0].highPass.value();
+    CHECK(findAdvice(report, "low-end-bursts", 2) == nullptr); // vocals: no bursts
+    CHECK(findAdvice(report, "low-end-bursts", 3) == nullptr); // a low-end part itself
+    CHECK(findAdvice(report, "low-end-bursts", 0) == nullptr);
+
+    // A bed well under the music: the expander is suggested.
+    report.tracks[3].bedEdgeFraction = 0.1;
+    report.advice = adviseStems(report);
+    CHECK(findAdvice(report, "noise-bed", 3) != nullptr);
+    // Once high-passed, the bursts are gone from the advice.
+    report.tracks[1].cleanup.highPass = cut;
+    report.advice = adviseStems(report);
+    CHECK(findAdvice(report, "low-end-bursts", 1) == nullptr);
+}
+
+TEST_CASE("Stem report measures low-end bursts and where the music sits against the expander line", "[session][stems]")
+{
+    Fixture f;
+    f.add("Bass", gatedBass(0.4f, 0.0f));
+    // A synth chord with a 50 Hz burst for 200 ms of every 2 s (leaked bass).
+    auto guitar = synth(0.1f);
+    for (std::int64_t i = 0; i < guitar->numFrames(); ++i) {
+        const double t = static_cast<double>(i) / kRate;
+        if (std::fmod(t, 2.0) < 0.2)
+            guitar->channels[0][static_cast<std::size_t>(i)] += 0.2f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 50.0 * t));
+    }
+    const std::size_t g = f.add("Guitar", guitar);
+    const std::size_t s = f.add("Synth", synth(0.1f));
+    const auto report = analyzeStems(f.model, f.pool);
+    REQUIRE(report.ok());
+    CHECK(report->tracks[g].lowBurstFraction == Approx(0.1).margin(0.03));
+    CHECK(report->tracks[s].lowBurstFraction == 0.0);
+    CHECK(report->tracks[g].lowEndShare < 0.9);
 }
 
 namespace {

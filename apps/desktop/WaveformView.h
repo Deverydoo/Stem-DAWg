@@ -65,7 +65,9 @@ public:
     /// Updates only the dimming of each lane (cheap; used for mute/solo).
     void setLaneAudibility(const std::vector<bool>& audible);
     void setPlayhead(std::int64_t projectFrame);
-    void setMarkers(std::vector<std::int64_t> projectFrames);
+    /// Analysis markers: (lane, project frame) pairs, drawn as short ticks
+    /// along the bottom of their own lane.
+    void setMarkers(std::vector<std::pair<int, std::int64_t>> markers);
     /// true: one band per channel; false: channels combined into one band.
     void setSplitChannels(bool split);
     /// Whether selections snap to the tracked beats (no effect without them).
@@ -155,7 +157,7 @@ private:
     double projectRate_ = 48000.0;
     daw::TempoMap tempo_;
     std::vector<WaveformLane> lanes_;
-    std::vector<std::int64_t> markers_;
+    std::vector<std::pair<int, std::int64_t>> markers_;
     std::int64_t playhead_ = 0;
     std::int64_t selectionStart_ = 0;
     std::int64_t selectionEnd_ = 0;

@@ -84,7 +84,7 @@ In the app, on the second file, the stem report's noise bed fell from -48.2 to -
 
 **Not for singing.** On a Suno lead-vocal stem the model takes the wet, effected singing voice for noise: the vocal drops by 8 dB, and by 4 dB even with a 6 dB reduction limit. So:
 - the section is labelled for speech;
-- after each run the app compares the loudest half of the recording before and after, and warns when the voice dropped by more than 2 dB;
+- after each run the app compares the loudest half of the recording before and after. When the voice itself dropped by more than 3 dB (a sung voice: Suno vocal stems lose 11 to 28 dB, and what is left sounds hollow and whistly, like sine waves) it drops the copy and leaves the track as it was. Speech loses well under 1 dB, even with noise 25 dB under it;
 - singing goes to *Noise reduction*.
 
 **Command line.** `voice-denoise <model folder> <input> <output.wav> [--reduction=dB]` runs the model on one file.

@@ -51,7 +51,12 @@ public:
     bool isDirty() const noexcept { return dirty_; }
     bool isBusy() const noexcept { return pendingJobs_ > 0; }
     QString displayName() const;
-    const std::vector<std::int64_t>& markers() const noexcept { return markers_; }
+    /// Drum-hit candidates from Analyze: the track each was found on, and its project frame.
+    struct Marker {
+        daw::TrackId track;
+        std::int64_t frame = 0;
+    };
+    const std::vector<Marker>& markers() const noexcept { return markers_; }
 
     void newProject();
     static bool hasRecoverableAutosave(const QString& directory);
@@ -86,6 +91,8 @@ public:
     // Tracks.
     void renameTrack(const daw::TrackId& track, const QString& name);
     void removeTrack(const daw::TrackId& track);
+    /// Moves a track to `toIndex` in the track list (one undo step).
+    void moveTrack(const daw::TrackId& track, int toIndex);
 
     // Mixer. These update the model and the engine immediately.
     void setTrackGain(const daw::TrackId& track, double gainDb);
@@ -223,7 +230,9 @@ Q_SIGNALS:
     void undoChanged();
     /// Voice denoise finished on a track and took away this much of its loudest
     /// parts (dB, negative): the model may be treating the voice as noise.
-    void voiceLossWarning(const QString& trackName, double voiceChangeDb);
+    /// Voice denoise took the voice itself down by more than kVoiceLossLimitDb
+    /// (a sung voice): the copy was dropped and the track left as it was.
+    void voiceDenoiseRefused(const QString& trackName, double voiceChangeDb);
     /// Bleed suppression took this much (dB, negative) of the louder parts of
     /// these tracks: they may mostly duplicate other stems.
     void bleedLossWarning(const QStringList& trackNames, double worstChangeDb);
@@ -282,7 +291,7 @@ private:
     bool untitled_ = true;
     bool dirty_ = false;
     daw::MediaPool pool_;
-    std::vector<std::int64_t> markers_;
+    std::vector<Marker> markers_;
     std::deque<PendingImport> imports_; // submission order
     std::uint64_t nextImportTicket_ = 0;
     std::uint64_t nextImportBatch_ = 0;

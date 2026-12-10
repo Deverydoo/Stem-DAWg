@@ -85,6 +85,11 @@ TEST_CASE("Project release metadata is saved and optional", "[project][metadata]
     REQUIRE(parsed->profileId == model.profileId);
     REQUIRE(parsed->release == model.release);
 
+    // The stems' folder, where exports go by default.
+    model.sourceFolder = "E:/Music/Night Drive Stems";
+    REQUIRE(parseProject(serializeProject(model))->sourceFolder == model.sourceFolder);
+    REQUIRE_FALSE(projectToJson(makeEmptyProject("x")).contains("sourceFolder"));
+
     // Absent block: empty fields; and no block is written for empty metadata.
     const auto empty = projectToJson(makeEmptyProject("x"));
     REQUIRE_FALSE(empty.contains("release"));

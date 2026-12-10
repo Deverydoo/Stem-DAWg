@@ -174,6 +174,10 @@ TEST_CASE("Track clean-up is written only when set, optional when read, and clam
     CHECK(doc["tracks"][0]["cleanup"]["stereo"]["monoBelowHz"] == 90.0);
     CHECK(doc["tracks"][0]["cleanup"]["stereo"]["widthPercent"] == 80.0);
     CHECK(doc["tracks"][0]["cleanup"]["stereo"]["phaseAlign"] == true);
+    CHECK(doc["tracks"][0]["cleanup"]["deEsser"]["frequencyHz"] == 7000.0);
+    CHECK(doc["tracks"][0]["cleanup"]["deEsser"]["thresholdDb"] == 4.0);
+    CHECK(doc["tracks"][0]["cleanup"]["deEsser"]["reductionDb"] == 9.0);
+    CHECK(projectFromJson(doc)->tracks[0].cleanup.deEsser == DeEsserSettings{true, 7000.0, 4.0, 9.0});
     CHECK_FALSE(doc["tracks"][1].contains("cleanup")); // default chain: nothing written
 
     // Older files have no clean-up: every stage is off.
@@ -188,7 +192,8 @@ TEST_CASE("Track clean-up is written only when set, optional when read, and clam
                                    {"expander", {{"enabled", true}, {"thresholdDb", 12.0}, {"ratio", 0.5}, {"rangeDb", "a lot"}, {"releaseMs", 1e9}}},
                                    {"transient", {{"enabled", true}, {"attackDb", 99.0}, {"sustainDb", "loud"}}},
                                    {"resonance", {{"enabled", true}, {"harshDb", -4.0}, {"shimmerDb", 50.0}}},
-                                   {"stereo", {{"enabled", true}, {"monoBass", "on"}, {"monoBelowHz", 5000.0}, {"widthPercent", -20.0}}}};
+                                   {"stereo", {{"enabled", true}, {"monoBass", "on"}, {"monoBelowHz", 5000.0}, {"widthPercent", -20.0}}},
+                                   {"deEsser", {{"enabled", true}, {"frequencyHz", 100.0}, {"thresholdDb", 99.0}, {"reductionDb", "lots"}}}};
     parsed = projectFromJson(doc);
     REQUIRE(parsed.ok());
     const TrackCleanup& c = parsed->tracks[0].cleanup;
@@ -211,6 +216,10 @@ TEST_CASE("Track clean-up is written only when set, optional when read, and clam
     CHECK(c.stereo.monoBelowHz == StereoSettings::kMaxHz);
     CHECK(c.stereo.widthPercent == 0.0);
     CHECK_FALSE(c.stereo.phaseAlign);
+    CHECK(c.deEsser.enabled);
+    CHECK(c.deEsser.frequencyHz == DeEsserSettings::kMinHz);
+    CHECK(c.deEsser.thresholdDb == 20.0);
+    CHECK(c.deEsser.reductionDb == DeEsserSettings{}.reductionDb);
 }
 
 TEST_CASE("Projects saved under the old Industrial DAW format id still open", "[project][serialize][regression]")

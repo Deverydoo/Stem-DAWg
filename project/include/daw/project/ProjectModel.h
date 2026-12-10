@@ -150,6 +150,21 @@ struct ResonanceSettings {
     friend bool operator==(const ResonanceSettings&, const ResonanceSettings&) = default;
 };
 
+/// De-esser: turns the band above a frequency down while an "s", "sh" or "t"
+/// pushes it above the voice's usual brightness (dsp/DeEsser).
+struct DeEsserSettings {
+    static constexpr double kMinHz = 3000.0;
+    static constexpr double kMaxHz = 10000.0;
+    static constexpr double kMaxDb = 12.0;
+
+    bool enabled = false;
+    double frequencyHz = 5500.0; // the band above is turned down, 3000 .. 10000
+    double thresholdDb = 6.0;    // how far above the voice's usual brightness an "s" may rise, 0 .. 20
+    double reductionDb = 6.0;    // the most the band is turned down, 0 .. 12
+
+    friend bool operator==(const DeEsserSettings&, const DeEsserSettings&) = default;
+};
+
 /// Stereo repair: mono below a frequency (separated stems often carry a wide
 /// or out-of-phase low end), width (side gain), and phase alignment, which
 /// brings left and right into step where they carry the same sound out of
@@ -221,7 +236,7 @@ struct MasterSettings {
 /// Non-destructive per-track clean-up, applied before the fader in this order:
 /// DC removal, high-pass, stereo imager (mono bass, width), hum removal,
 /// noise reduction, resonance suppression and phase alignment (one spectral
-/// stage), expander, transient shaper.
+/// stage), de-esser, expander, transient shaper.
 struct TrackCleanup {
     bool bypassed = false; // keeps the settings but plays the track unprocessed
     bool dcRemoval = false;
@@ -232,12 +247,13 @@ struct TrackCleanup {
     TransientSettings transient;
     ResonanceSettings resonance;
     StereoSettings stereo;
+    DeEsserSettings deEsser;
 
     /// True when any stage is switched on (regardless of bypass).
     bool hasStages() const noexcept
     {
         return dcRemoval || highPass.enabled || hum.enabled || denoise.enabled || expander.enabled || transient.enabled
-               || resonance.enabled || stereo.enabled;
+               || resonance.enabled || stereo.enabled || deEsser.enabled;
     }
     /// True when the chain changes the sound.
     bool active() const noexcept { return !bypassed && hasStages(); }
@@ -312,6 +328,10 @@ struct ProjectModel {
     // with (see Metadata.h). Both optional.
     std::string profileId;
     MetadataFields release;
+
+    // The folder the stems were first imported from (UTF-8, absolute; empty
+    // when unknown). Exports go there by default, next to the stems.
+    std::string sourceFolder;
 
     const MediaRef* findMedia(const MediaId& id) const;
     /// True when at least one track is soloed.

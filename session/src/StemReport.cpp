@@ -6,6 +6,7 @@
 #include "BlockWorkers.h"
 
 #include <daw/dsp/Biquad.h>
+#include <daw/dsp/DeEsser.h>
 #include <daw/dsp/Fft.h>
 #include <daw/dsp/ResonanceSuppressor.h>
 #include <daw/dsp/SpectralDenoiser.h>
@@ -46,6 +47,27 @@ constexpr double kNoiseBedAudibleDbfs = -66.0;  // beds below this are left alon
 // a 6 dB margin left most of the bed untouched, because Suno beds are not
 // steady and the gaps between notes are short.
 constexpr double kExpanderMarginDb = 10.0;
+// No expander when this share of the stem's sounding frames sits within
+// kBedEdgeRangeDb of its threshold: the "bed" is then the stem's own quiet
+// playing, and the expander would open and close on the music (on a Suno
+// Synth stem, 100 times a minute). Tuned on 35 Suno songs.
+constexpr double kBedEdgeRangeDb = 6.0;
+constexpr double kBedEdgeMaxFraction = 0.30;
+// Low-end bursts: frames where the low end carries this share of the energy.
+// A stem with little low end overall (under kLowBurstMaxShare) but bursts in
+// at least kLowBurstMinFraction of its playing frames carries another stem's
+// bass or kick: suggest the same high-pass as for a doubled low end.
+constexpr double kLowBurstShare = 0.25;
+constexpr double kLowBurstMaxShare = 0.10;
+// Sibilance: a 50 ms frame counts when the default de-esser, measuring with
+// up to 24 dB of room, would cut at least this much on average over it.
+constexpr double kSibilantCutDb = 3.0;
+// A voice stem whose strongest "s" sounds (its most sibilant 2 %) need this
+// cut or more gets the de-esser. On 35 Suno songs the audible vocal stems
+// measured 9 to 19 dB (median 14); other stems mostly under 7 dB.
+constexpr double kSibilanceAdviceDb = 12.0;
+constexpr double kLowBurstMinFraction = 0.005; // on 35 Suno songs: 27 of 35 guitars, no lead vocal
+constexpr double kLowBurstCutHz = 100.0; // under a guitar's low E (82 Hz) stays mostly; the leaked bass goes
 constexpr int kLowEndSlope = 24;                 // dB/octave of suggested high-passes
 constexpr double kLowEndCorrelation = 0.50;
 constexpr double kLowEndMinShare = 0.15;
@@ -144,6 +166,17 @@ bool containsWord(std::string text, const std::string& word)
     return false;
 }
 
+// Stems named for a voice: sibilance is a voice's problem (in other stems the
+// same measure follows pick noise, hi-hats or hiss).
+bool isVoiceStem(const std::string& name)
+{
+    for (const char* word : {"vocal", "vocals", "voice", "voices", "vox", "choir", "singer", "singers", "adlib", "adlibs", "spoken",
+                             "speech", "narration", "rap"})
+        if (containsWord(name, word))
+            return true;
+    return false;
+}
+
 // Stems named for drums or percussion (Suno names its stems; a measured
 // attack time alone cannot tell drums from consonants or plucks).
 bool isPercussionStem(const std::string& name)
@@ -177,7 +210,12 @@ struct TrackState {
     double sumL = 0.0, sumR = 0.0, sumLL = 0.0, sumRR = 0.0, sumLR = 0.0;
     double midEnergy = 0.0, sideEnergy = 0.0;
     std::vector<float> frameDb;
+    std::vector<float> frameLowShare; // low-end share of each frame's energy
+    DeEsser deEsser;                  // measures sibilance (its cut, not applied)
+    float frameDeEssDb = 0.0f;
+    std::vector<float> frameDeEss;    // per frame: the de-esser's mean cut, dB
     double framePower = 0.0;
+    double frameLowPower = 0.0;
     int framePosition = 0;
     std::vector<double> binPower;               // accumulated |X|^2 per bin
     std::vector<std::complex<float>> spectrum;  // current frame
@@ -402,6 +440,8 @@ TrackCleanup CleanupFix::applyTo(TrackCleanup cleanup) const
         cleanup.expander = *expander;
     if (transient)
         cleanup.transient = *transient;
+    if (deEsser)
+        cleanup.deEsser = *deEsser;
     if (stereo) {
         if (cleanup.stereo.enabled) {
             cleanup.stereo.monoBass = cleanup.stereo.monoBass || stereo->monoBass;
@@ -462,6 +502,8 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
         single.masterGainDb = 0.0;
         TrackState& t = tracks[i];
         t.engine = makeEngine(single, media, rate);
+        t.deEsser.prepare(rate, 0);
+        t.deEsser.setParams({.reductionDb = 24.0f});
         t.meter.prepare(rate, 2, false);
         t.left.resize(kBlock);
         t.right.resize(kBlock);
@@ -573,9 +615,14 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
             frameEnergy += l * l + r * r;
 
             t.framePower += 0.5 * (l * l + r * r);
+            t.frameDeEssDb += t.deEsser.detect(static_cast<float>(l), static_cast<float>(r), true);
             if (++t.framePosition == frameLength) {
                 t.frameDb.push_back(t.framePower > 0.0 ? static_cast<float>(toDb(t.framePower / frameLength)) : kDigitalSilence);
+                t.frameLowShare.push_back(t.framePower > 0.0 ? static_cast<float>(t.frameLowPower / t.framePower) : 0.0f);
+                t.frameDeEss.push_back(t.frameDeEssDb / static_cast<float>(frameLength));
+                t.frameDeEssDb = 0.0f;
                 t.framePower = 0.0;
+                t.frameLowPower = 0.0;
                 t.framePosition = 0;
             }
             t.spectrum[static_cast<std::size_t>(i)] = {static_cast<float>(mid) * window[static_cast<std::size_t>(i)], 0.0f};
@@ -593,6 +640,7 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
             const double lowSide = t.lowSideFilter[1].process(t.lowSideFilter[0].process(side));
             t.lowMidEnergy += lowMid * lowMid;
             t.lowSideEnergy += lowSide * lowSide;
+            t.frameLowPower += lowMid * lowMid + lowSide * lowSide;
 
             const auto slot = static_cast<std::size_t>(SpectralDenoiser::kFftSize - kResonanceHop + t.resonanceFill);
             t.resonanceInput[0][slot] = static_cast<float>(l);
@@ -747,6 +795,30 @@ Result<StemReport> analyzeStems(const ProjectModel& model, const MediaPool& pool
                                                         : -60.0;
             const auto active = std::count_if(sounding.begin(), sounding.end(), [&](float db) { return db > threshold; });
             r.activeFraction = static_cast<double>(active) / frames;
+            if (r.noiseFloorDbfs) {
+                const double line = *r.noiseFloorDbfs + kExpanderMarginDb;
+                const auto edge = std::count_if(sounding.begin(), sounding.end(),
+                                                [&](float db) { return std::abs(db - line) < kBedEdgeRangeDb; });
+                r.bedEdgeFraction = static_cast<double>(edge) / static_cast<double>(sounding.size());
+            }
+            std::size_t playingFrames = 0, bursts = 0, sibilant = 0;
+            std::vector<float> cuts;
+            for (std::size_t f = 0; f < t.frameDb.size() && f < t.frameLowShare.size(); ++f)
+                if (t.frameDb[f] > threshold) {
+                    ++playingFrames;
+                    bursts += t.frameLowShare[f] >= kLowBurstShare ? 1 : 0;
+                    if (f < t.frameDeEss.size()) {
+                        sibilant += t.frameDeEss[f] <= -kSibilantCutDb ? 1 : 0;
+                        cuts.push_back(-t.frameDeEss[f]);
+                    }
+                }
+            if (!cuts.empty()) {
+                const auto at = cuts.begin() + static_cast<std::ptrdiff_t>(0.98 * static_cast<double>(cuts.size() - 1));
+                std::nth_element(cuts.begin(), at, cuts.end());
+                r.sibilanceDb = *at;
+            }
+            r.lowBurstFraction = playingFrames > 0 ? static_cast<double>(bursts) / static_cast<double>(playingFrames) : 0.0;
+            r.sibilantFraction = playingFrames > 0 ? static_cast<double>(sibilant) / static_cast<double>(playingFrames) : 0.0;
         }
 
         // Spectrum.
@@ -1017,7 +1089,8 @@ std::vector<StemAdvice> adviseStems(const StemReport& report)
         // With an expander already running, the measured bed is the expanded
         // one: suggesting a threshold from it would chase its own tail.
         const bool expanding = t.cleanup.active() && t.cleanup.expander.enabled;
-        if (!expanding && t.noiseFloorDbfs && *t.noiseFloorDbfs > kNoiseBedAudibleDbfs && t.activeFraction < 0.95) {
+        if (!expanding && t.noiseFloorDbfs && *t.noiseFloorDbfs > kNoiseBedAudibleDbfs && t.activeFraction < 0.95
+            && t.bedEdgeFraction < kBedEdgeMaxFraction) {
             const double threshold = std::round(*t.noiseFloorDbfs + kExpanderMarginDb);
             add(*t.noiseFloorDbfs > -60.0 ? AdviceSeverity::Suggestion : AdviceSeverity::Info, "noise-bed", i, std::nullopt,
                 format("%s has a noise bed at %.0f dBFS between its notes (it plays %.0f%% of the time). A downward expander "
@@ -1254,6 +1327,45 @@ std::vector<StemAdvice> adviseStems(const StemReport& report)
         }
     }
 
+    // Bass or kick leaking into a stem that is not a low-end part, in bursts.
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+        const TrackStemReport& t = tracks[i];
+        if (t.silent || junk[i] || inLowEndGroup[i] || lowEndRemoved(i) || t.lowEndShare >= kLowBurstMaxShare
+            || t.lowBurstFraction < kLowBurstMinFraction || t.levelShare < kAudibleShare)
+            continue;
+        std::optional<std::size_t> owner;
+        for (std::size_t j = 0; j < tracks.size(); ++j)
+            if (j != i && !junk[j] && tracks[j].lowEndShare >= kLowEndMinShare
+                && (!owner || tracks[j].lowEndShare * tracks[j].levelShare > tracks[*owner].lowEndShare * tracks[*owner].levelShare))
+                owner = j;
+        if (!owner)
+            continue;
+        add(AdviceSeverity::Suggestion, "low-end-bursts", i, owner,
+            format("%s has little low end (%.0f%% below %.0f Hz), but in %.0f%% of the time it plays the low end jumps to a "
+                   "quarter of its sound or more: bass or kick from %s leaking in. Once the other stems are cleaned up, that "
+                   "leak is heard on its own as a smeared, watery low end. High-pass %s around %.0f Hz.",
+                   name(i), t.lowEndShare * 100.0, kLowEndHz, t.lowBurstFraction * 100.0, name(*owner), name(i), kLowBurstCutHz));
+        HighPassSettings cut = lowEndCut();
+        cut.frequencyHz = kLowBurstCutHz;
+        advice.back().fixes.push_back({.track = i, .highPass = cut});
+    }
+
+    // Sibilance in a voice.
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+        const TrackStemReport& t = tracks[i];
+        if (t.silent || junk[i] || !isVoiceStem(t.name) || t.levelShare < kAudibleShare || t.sibilanceDb < kSibilanceAdviceDb
+            || (t.cleanup.active() && t.cleanup.deEsser.enabled))
+            continue;
+        add(AdviceSeverity::Suggestion, "sibilance", i, std::nullopt,
+            format("%s has sharp \"s\" sounds: its strongest sibilants rise %.0f dB above the voice's usual brightness. "
+                   "The de-esser turns the high end down only while they do (by up to %.0f dB above %.1f kHz).",
+                   name(i), t.sibilanceDb + DeEsserSettings{}.thresholdDb, DeEsserSettings{}.reductionDb,
+                   DeEsserSettings{}.frequencyHz / 1000.0));
+        DeEsserSettings deEsser;
+        deEsser.enabled = true;
+        advice.back().fixes.push_back({.track = i, .deEsser = deEsser});
+    }
+
     std::stable_sort(advice.begin(), advice.end(),
                      [](const StemAdvice& x, const StemAdvice& y) { return x.severity < y.severity; });
     return advice;
@@ -1309,17 +1421,21 @@ std::size_t removeTracks(ProjectModel& model, const StemReport& report, const st
     return removed;
 }
 
-KeptStemCleanup cleanUpKeptStems(ProjectModel& model, const StemReport& report)
+KeptStemCleanup cleanUpKeptStems(ProjectModel& model, const StemReport& report, bool lowEndByBleed)
 {
     KeptStemCleanup out;
     out.muted = muteTracks(model, report, junkTracks(report));
     std::vector<CleanupFix> fixes;
-    for (const CleanupFix& fix : allCleanupFixes(report)) {
-        if (fix.track >= report.tracks.size())
+    for (const StemAdvice& advice : report.advice) {
+        if (lowEndByBleed && (advice.code == "shared-low-end" || advice.code == "low-end-bursts"))
             continue;
-        const Track* track = model.findTrack(report.tracks[fix.track].track);
-        if (track != nullptr && !track->muted)
-            fixes.push_back(fix);
+        for (const CleanupFix& fix : advice.fixes) {
+            if (fix.track >= report.tracks.size())
+                continue;
+            const Track* track = model.findTrack(report.tracks[fix.track].track);
+            if (track != nullptr && !track->muted)
+                fixes.push_back(fix);
+        }
     }
     out.fixed = applyCleanupFixes(model, report, fixes);
     return out;
@@ -1371,6 +1487,8 @@ std::string describeCleanup(const TrackCleanup& cleanup)
         if (cleanup.resonance.shimmerDb > 0.0)
             append(format("shimmer %.0f dB", cleanup.resonance.shimmerDb));
     }
+    if (cleanup.deEsser.enabled)
+        append(format("de-esser %.1f kHz %.0f dB", cleanup.deEsser.frequencyHz / 1000.0, cleanup.deEsser.reductionDb));
     if (cleanup.transient.enabled)
         append(format("transients %+.0f/%+.0f dB", cleanup.transient.attackDb, cleanup.transient.sustainDb));
     if (cleanup.dcRemoval)
@@ -1417,6 +1535,10 @@ nlohmann::json toJson(const StemReport& report)
                           {"activeFraction", t.activeFraction},
                           {"silentFraction", t.silentFraction},
                           {"noiseFloorDbfs", t.noiseFloorDbfs ? json(*t.noiseFloorDbfs) : json(nullptr)},
+                          {"bedEdgeFraction", t.bedEdgeFraction},
+                          {"lowBurstFraction", t.lowBurstFraction},
+                          {"sibilantFraction", t.sibilantFraction},
+                          {"sibilanceDb", t.sibilanceDb},
                           {"sourceOvers", t.sourceOvers},
                           {"dcOffset", t.dcOffset},
                           {"stereoCorrelation", t.stereoCorrelation ? json(*t.stereoCorrelation) : json(nullptr)},
@@ -1473,6 +1595,8 @@ nlohmann::json toJson(const StemReport& report)
                     fix["resonance"] = full["resonance"];
                 if (f.stereo)
                     fix["stereo"] = full["stereo"];
+                if (f.deEsser)
+                    fix["deEsser"] = full["deEsser"];
                 fixes.push_back(std::move(fix));
             }
             item["fixes"] = std::move(fixes);

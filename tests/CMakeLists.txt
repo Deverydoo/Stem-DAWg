@@ -46,6 +46,7 @@ daw_add_test(daw_dsp_tests
         dsp/DenoiseTests.cpp
         dsp/BleedTests.cpp
         dsp/TransientTests.cpp
+        dsp/DeEsserTests.cpp
         dsp/ResonanceTests.cpp
         dsp/StereoTests.cpp
         dsp/MasterTests.cpp

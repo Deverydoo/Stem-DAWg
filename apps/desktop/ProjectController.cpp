@@ -320,6 +320,14 @@ void ProjectController::importAudio(const QStringList& files)
     for (const QString& file : ordered)
         stems.push_back(QFileInfo(file).completeBaseName().toStdString());
     const std::vector<std::string> names = daw::shortTrackNames(stems);
+    // A new project takes the song's name from its stems ("Song_ (Bass)").
+    if (untitled_ && model_.media.empty() && imports_.empty()) {
+        const std::string song = daw::sharedStemName(stems);
+        if (!song.empty()) {
+            model_.name = song;
+            Q_EMIT projectChanged();
+        }
+    }
 
     const fs::path root = root_;
     const double rate = engineRate_;
@@ -395,6 +403,8 @@ void ProjectController::applyImport(const PendingImport& import)
     if (result.midi && !hadMidi && !daw::followsTrackedBeats(model_.tempo) && model_.tempo.bpm == daw::makeEmptyProject("x").tempo.bpm &&
         result.midi->averageBpm > 20.0)
         model_.tempo.bpm = std::round(result.midi->averageBpm * 100.0) / 100.0;
+    if (model_.sourceFolder.empty())
+        model_.sourceFolder = daw::pathToUtf8(toPath(QFileInfo(file).absolutePath()));
     const daw::TrackId trackId = daw::addMediaAsNewTrack(model_, *result.ref);
     if (!import.trackName.empty()) {
         daw::Track* track = model_.findTrack(trackId);
@@ -473,6 +483,16 @@ void ProjectController::adoptRestoredModel(daw::ProjectModel model)
 void ProjectController::renameTrack(const daw::TrackId& id, const QString& name)
 {
     if (applyEdit(tr("Rename Track"), {}, [&](daw::ProjectModel& model) { return daw::renameTrack(model, id, name.toStdString()); }))
+        Q_EMIT projectChanged();
+}
+
+void ProjectController::moveTrack(const daw::TrackId& id, int toIndex)
+{
+    if (toIndex < 0)
+        return;
+    if (applyEdit(tr("Move Track"), {}, [&](daw::ProjectModel& model) {
+            return daw::moveTrack(model, id, static_cast<std::size_t>(toIndex));
+        }))
         Q_EMIT projectChanged();
 }
 
@@ -725,8 +745,9 @@ void ProjectController::cleanUpKeptStems()
         return;
     }
     daw::KeptStemCleanup done;
+    const bool bleedFollows = daw::bleedTracks(model_).size() >= 2;
     applyEdit(tr("Clean Up Kept Stems"), {}, [&](daw::ProjectModel& model) {
-        done = daw::cleanUpKeptStems(model, *stemReport_);
+        done = daw::cleanUpKeptStems(model, *stemReport_, bleedFollows);
         return done.muted > 0 || done.fixed > 0;
     });
     if (done.muted > 0 || done.fixed > 0)
@@ -1099,7 +1120,7 @@ void ProjectController::voiceDenoise(const daw::TrackId& id, double reductionDb)
             }
             return out;
         },
-        [this, id, name, reductionDb](Output& out) {
+        [this, id, name, root](Output& out) {
             --voiceJobs_;
             if (out.model)
                 voiceModel_ = out.model;
@@ -1109,12 +1130,28 @@ void ProjectController::voiceDenoise(const daw::TrackId& id, double reductionDb)
                 Q_EMIT mixerChanged();
                 return;
             }
-            std::vector<daw::MediaRef> copies;
             double voiceChange = 0.0, noiseChange = 0.0;
-            for (daw::VoiceDenoiseOutcome& outcome : out.outcomes) {
-                copies.push_back(outcome.media);
+            for (const daw::VoiceDenoiseOutcome& outcome : out.outcomes) {
                 voiceChange = std::min(voiceChange, outcome.voiceChangeDb);
                 noiseChange = std::min(noiseChange, outcome.noiseChangeDb);
+            }
+            if (voiceChange < daw::kVoiceLossLimitDb) {
+                // The model took the voice for noise (singing): keep the original
+                // and remove the copies it wrote.
+                for (const daw::VoiceDenoiseOutcome& outcome : out.outcomes) {
+                    std::error_code ec;
+                    std::filesystem::remove(root / daw::utf8ToPath(outcome.media.path), ec);
+                }
+                Q_EMIT mixerChanged();
+                Q_EMIT statusMessage(tr("Voice denoise left %1 as it was: it would have turned the voice itself down by %2 dB.")
+                                         .arg(name)
+                                         .arg(-voiceChange, 0, 'f', 1));
+                Q_EMIT voiceDenoiseRefused(name, voiceChange);
+                return;
+            }
+            std::vector<daw::MediaRef> copies;
+            for (daw::VoiceDenoiseOutcome& outcome : out.outcomes) {
+                copies.push_back(outcome.media);
                 pool_.put(std::move(outcome.loaded));
             }
             const bool changed = applyEdit(tr("Voice Denoise"), {}, [&](daw::ProjectModel& m) { return daw::applyProcessedMedia(m, id, copies); });
@@ -1129,8 +1166,6 @@ void ProjectController::voiceDenoise(const daw::TrackId& id, double reductionDb)
                                      .arg(name)
                                      .arg(-noiseChange, 0, 'f', 0)
                                      .arg(voiceChange, 0, 'f', 1));
-            if (voiceChange < daw::kVoiceLossWarningDb)
-                Q_EMIT voiceLossWarning(name, voiceChange);
         });
     Q_EMIT mixerChanged();
 }
@@ -1987,11 +2022,11 @@ void ProjectController::reloadAnalysisMarkers()
                 for (std::int64_t frame : frames) {
                     const auto projectFrame = static_cast<std::int64_t>(std::llround(static_cast<double>(frame) * model_.sampleRate / media->sampleRate));
                     if (projectFrame >= clip.sourceStart && projectFrame < clip.sourceStart + clip.length)
-                        markers_.push_back(clip.timelineStart + projectFrame - clip.sourceStart);
+                        markers_.push_back({track.id, clip.timelineStart + projectFrame - clip.sourceStart});
                 }
             }
     }
-    std::sort(markers_.begin(), markers_.end());
+    std::sort(markers_.begin(), markers_.end(), [](const Marker& a, const Marker& b) { return a.frame < b.frame; });
     Q_EMIT markersChanged();
 }
 
