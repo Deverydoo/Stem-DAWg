@@ -85,7 +85,8 @@ bool sixteenBit(const AudioAsset& audio)
 
 TEST_CASE("Destinations choose the file's rate and name", "[session][destinations]")
 {
-    CHECK(destinationSampleRate(destination("Streaming"), 48000.0) == 48000.0);
+    CHECK(destinationSampleRate(destination("Distribution"), 48000.0) == 44100.0);
+    CHECK(destinationSampleRate(destination("Distribution"), 96000.0) == 44100.0);
     CHECK(destinationSampleRate(destination("Bandcamp"), 96000.0) == 96000.0);
     CHECK(destinationSampleRate(destination("Club"), 48000.0) == 48000.0);
     CHECK(destinationSampleRate(destination("Club"), 44100.0) == 44100.0);

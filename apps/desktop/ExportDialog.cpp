@@ -51,13 +51,25 @@ QString safeFileName(QString name)
     return name.isEmpty() ? QStringLiteral("Mix") : name;
 }
 
+QString kHz(double rate)
+{
+    return QString::number(rate / 1000.0, 'g', 4);
+}
+
+/// "WAV 16-bit 44.1 kHz": the file a destination writes.
+QString fileFormat(const daw::Destination& d, double projectRate)
+{
+    return QObject::tr("WAV %1-bit %2 kHz")
+        .arg(d.format == daw::WavSampleFormat::Pcm16 ? 16 : 24)
+        .arg(kHz(daw::destinationSampleRate(d, projectRate)));
+}
+
 QString describe(const daw::Destination& d, double projectRate)
 {
-    return QObject::tr("%1 LUFS, true peak under %2 dBTP, %3-bit %4 kHz")
+    return QObject::tr("%1, %2 LUFS, true peak under %3 dBTP")
+        .arg(fileFormat(d, projectRate))
         .arg(d.lufs, 0, 'f', 0)
-        .arg(d.ceilingDbtp, 0, 'g', 2)
-        .arg(d.format == daw::WavSampleFormat::Pcm16 ? 16 : 24)
-        .arg(daw::destinationSampleRate(d, projectRate) / 1000.0, 0, 'g', 3);
+        .arg(d.ceilingDbtp, 0, 'g', 2);
 }
 
 } // namespace
@@ -125,18 +137,23 @@ ExportDialog::ExportDialog(Input input, std::function<std::optional<daw::Profile
     auto* fileBox = new QGroupBox(tr("File"), this);
     auto* fileForm = new QFormLayout(fileBox);
     destination_ = new QComboBox(fileBox);
-    destination_->addItem(tr("As mixed (your master settings)"));
+    destination_->addItem(tr("Your mix as it is (no loudness matching; choose the format below)"));
     for (const daw::Destination& d : daw::destinations())
-        destination_->addItem(QStringLiteral("%1: %2 LUFS").arg(QString::fromUtf8(d.name)).arg(d.lufs, 0, 'f', 0));
-    destination_->addItem(tr("All %n destinations (one file each)", nullptr, static_cast<int>(daw::destinations().size())));
+        destination_->addItem(QStringLiteral("%1  \u2014  %2, %3 LUFS")
+                                  .arg(QString::fromUtf8(d.name), fileFormat(d, input_.projectRate))
+                                  .arg(d.lufs, 0, 'f', 0));
+    destination_->addItem(tr("All %n of the above (one file each)", nullptr, static_cast<int>(daw::destinations().size())));
     destination_->setCurrentIndex(std::clamp(input_.destinationIndex, 0, destination_->count() - 1));
     const QString destinationTip =
         helpTip(tr("Destination"),
-                tr("As mixed: the file is your mix with the master exactly as you set it.\n"
-                   "A destination masters a copy for where the song is going: Match Loudness for its target, its true-peak ceiling, "
-                   "bit depth and sample rate. Your project is not changed.\n"
-                   "Streaming services turn louder songs down to -14 LUFS, so a louder master gains nothing there; "
-                   "Bandcamp, clubs and CDs do not, so those masters are louder."));
+                tr("Where the song is going. Each choice masters a copy for it: the loudness, the peak ceiling, "
+                   "the bit depth and the sample rate that place expects. Your project is not changed.\n"
+                   "Distribution: for DistroKid, CD Baby, TuneCore and the like (Spotify, Apple Music, YouTube). CD quality, "
+                   "16-bit 44.1 kHz, which every distributor accepts.\n"
+                   "Bandcamp and download stores: louder, full quality.\n"
+                   "Club play and DJs: loudest, 24-bit.\n"
+                   "Audio CD: 16-bit 44.1 kHz for a disc.\n"
+                   "Your mix as it is: the master exactly as you set it, in the format you choose."));
     auto* destinationLabel = new QLabel(tr("Destination"), fileBox);
     destinationLabel->setToolTip(destinationTip);
     destination_->setToolTip(destinationTip);
@@ -146,13 +163,16 @@ ExportDialog::ExportDialog(Input input, std::function<std::optional<daw::Profile
     destinationNote_->setStyleSheet(QStringLiteral("color: #9a9da5;"));
     fileForm->addRow(QString(), destinationNote_);
     format_ = new QComboBox(fileBox);
-    format_->addItem(tr("WAV 24-bit PCM (recommended: masters, distribution)"));
-    format_->addItem(tr("WAV 16-bit PCM, dithered (CD, older players)"));
-    format_->addItem(tr("WAV 32-bit float (no clipping; for further processing)"));
+    const QString rate = kHz(input_.projectRate);
+    format_->addItem(tr("WAV 24-bit %1 kHz (for keeping or mastering elsewhere)").arg(rate));
+    format_->addItem(tr("WAV 16-bit %1 kHz, dithered (older players)").arg(rate));
+    format_->addItem(tr("WAV 32-bit float %1 kHz (no clipping; for further processing)").arg(rate));
     format_->setCurrentIndex(std::clamp(input_.formatIndex, 0, 2));
-    const QString formatTip = helpTip(tr("Format"), tr("24-bit is the standard for masters and what distributors (DistroKid, CD Baby...) prefer.\n"
+    const QString formatTip = helpTip(tr("Format"), tr("For your mix as it is, at the project's sample rate. Each destination sets its own format.\n"
+                                                       "24-bit keeps the full quality: for archiving or mastering elsewhere.\n"
                                                        "16-bit adds a tiny noise (dither) so quiet fades stay smooth.\n"
-                                                       "32-bit float keeps peaks above 0 dBFS instead of clipping them."));
+                                                       "32-bit float keeps peaks above 0 dBFS instead of clipping them.\n"
+                                                       "For a distributor or a CD, choose that destination instead: it writes 16-bit 44.1 kHz."));
     auto* formatLabel = new QLabel(tr("Format"), fileBox);
     formatLabel->setToolTip(formatTip);
     format_->setToolTip(formatTip);
@@ -270,12 +290,13 @@ void ExportDialog::refreshDestination()
     const auto chosen = destinations();
     format_->setEnabled(chosen.empty());
     if (chosen.empty()) {
-        destinationNote_->setText(tr("The master fader, limiter and loudness target as you set them."));
+        destinationNote_->setText(tr("The master fader, limiter and loudness target exactly as you set them, at the project's "
+                                     "sample rate (%1 kHz).").arg(kHz(input_.projectRate)));
         return;
     }
     if (chosen.size() == 1) {
-        destinationNote_->setText(tr("Mastered for %1 on a copy of the project: %2. Your master settings are not changed.")
-                                      .arg(QString::fromUtf8(chosen.front()->key), describe(*chosen.front(), input_.projectRate)));
+        destinationNote_->setText(tr("%1\nWrites %2. Mastered on a copy: your master settings are not changed.")
+                                      .arg(QString::fromUtf8(chosen.front()->use), describe(*chosen.front(), input_.projectRate)));
         return;
     }
     QStringList lines;

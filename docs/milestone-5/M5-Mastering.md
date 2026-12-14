@@ -163,10 +163,10 @@ One mix goes to several places, and each wants a different master. A destination
 
 | Destination | Loudness | Ceiling | File | Why |
 |---|---|---|---|---|
-| Streaming (Spotify, Apple Music, YouTube, Tidal) | −14 LUFS | −1 dBTP | 24-bit, project rate | the services turn louder songs down to −14 LUFS (Apple Music −16), so one master at −14 plays at full level everywhere; −1 dBTP leaves their codecs headroom; 24-bit is what distributors prefer |
-| Bandcamp and downloads | −10 LUFS | −1 dBTP | 24-bit, project rate | no normalisation, and buyers compare with other releases; Bandcamp also streams and sells lossy copies |
-| Club and DJs | −8 LUFS | −1 dBTP | 24-bit, project rate up to 48 kHz | the level of club and techno masters; DJ players take 44.1/48 kHz WAV, so 88.2/176.4 kHz come down to 44.1 and other high rates to 48 |
-| CD (Red Book) | −10 LUFS | −0.3 dBTP | 16-bit dithered, 44.1 kHz | the Red Book format; no lossy codec follows on the disc |
+| Distribution (DistroKid, CD Baby, TuneCore...; for Spotify, Apple Music, YouTube, Tidal, Amazon) | −14 LUFS | −1 dBTP | 16-bit dithered, 44.1 kHz | the services turn louder songs down to −14 LUFS (Apple Music −16), so one master at −14 plays at full level everywhere; −1 dBTP leaves their codecs headroom; CD quality is the one format every distributor accepts (CD Baby takes only 16-bit 44.1 kHz; TuneCore and DistroKid also take 24-bit) |
+| Bandcamp and download stores | −10 LUFS | −1 dBTP | 24-bit, project rate | no normalisation, and buyers compare with other releases; Bandcamp also streams and sells lossy copies |
+| Club play and DJs | −8 LUFS | −1 dBTP | 24-bit, project rate up to 48 kHz | the level of club and techno masters; DJ players take 44.1/48 kHz WAV, so 88.2/176.4 kHz come down to 44.1 and other high rates to 48 |
+| Audio CD (burning or pressing a disc) | −10 LUFS | −0.3 dBTP | 16-bit dithered, 44.1 kHz | the Red Book format; no lossy codec follows on the disc |
 
 A separate Apple Music master is left out on purpose: a distributor takes one file for every service, and a −14 LUFS master is only turned down 2 dB by Apple.
 
@@ -178,15 +178,15 @@ On the 9-stem export (6:21), all four in one go, 88 s:
 
 | File | Loudness | True peak | Format | Master fader |
 |---|---|---|---|---|
-| Streaming | −14.0 LUFS | −1.0 dBTP | 24-bit 48 kHz | −1.7 dB |
+| Streaming (now Distribution, 16-bit 44.1 kHz) | −14.0 LUFS | −1.0 dBTP | 24-bit 48 kHz | −1.7 dB |
 | Bandcamp | −10.0 LUFS | −1.0 dBTP | 24-bit 48 kHz | +3.9 dB |
 | Club | −8.6 LUFS, short of −8 (clipper at its 2 % budget) | −1.1 dBTP | 24-bit 48 kHz | +3.8 dB |
 | CD | −10.0 LUFS | −0.3 dBTP | 16-bit 44.1 kHz | +3.0 dB |
 
 ### In the app
 
-**File → Export Mix** has a **Destination**: *As mixed* (the master exactly as set: the export as before), one destination, or *All 4 destinations* (one file each, named after it: `Song (Streaming).wav`, `Song (CD).wav`...). The dialog lists what each file will be; the summary afterwards gives each file's loudness, true peak, format and master fader, and says when the clipper was needed or a target was out of reach.
+**File → Export Mix** has a **Destination**: *Your mix as it is* (the master exactly as set, in the format chosen below it), one destination, or *All 4 of the above* (one file each, named after it: `Song (Distribution).wav`, `Song (CD).wav`...). Each destination's entry names its file format and loudness (*Distribution (DistroKid, CD Baby, TuneCore...) — WAV 16-bit 44.1 kHz, −14 LUFS*), and the note under it says what the file is for. The dialog lists what each file will be; the summary afterwards gives each file's loudness, true peak, format and master fader, and says when the clipper was needed or a target was out of reach.
 
 ### Tests
 
-- `daw_integration_tests` `[destinations]`: each destination's file, exported from a 48 kHz project, has the destination's rate (CD 44.1 kHz) and length, 16-bit samples only for CD, measures the loudness the match promised (the target when reached) under the destination's ceiling, and the project is unchanged; progress runs to 1 without going back. The rate rules (club caps at 48 kHz, 88.2 kHz goes to 44.1) and file names; a destination's master keeps the mix and the EQ and sets the fader, limiter, ceiling, target and clipper.
+- `daw_integration_tests` `[destinations]`: each destination's file, exported from a 48 kHz project, has the destination's rate (Distribution and CD 44.1 kHz) and length, 16-bit samples only for Distribution and CD, measures the loudness the match promised (the target when reached) under the destination's ceiling, and the project is unchanged; progress runs to 1 without going back. The rate rules (club caps at 48 kHz, 88.2 kHz goes to 44.1) and file names; a destination's master keeps the mix and the EQ and sets the fader, limiter, ceiling, target and clipper.
